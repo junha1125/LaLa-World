@@ -10,9 +10,9 @@ import os
 
 import numpy as np
 import torch
-from PIL import Image
 
 from app.lala_world.data import is_val_id
+from app.lala_world.data.frames import data_root, load_frame, resolve
 from evals.lala_world.paths import TRAJ_JSONL
 from evals.lala_world.sim_spec import ProprioDynamics, load_spec
 from evals.lala_world.wm import PlanningWM
@@ -43,6 +43,9 @@ def load_records(path, n, val_only, ctx_depth=1):
         recs = [json.loads(line) for line in f if line.strip()]
     if val_only:
         recs = [r for r in recs if is_val_id(r["id"])]
+    root = data_root(path)
+    for r in recs:
+        r["frames"] = [resolve(p, root) for p in r["frames"]]
     trans = [t for r in recs for t in _transitions(r)]
     if ctx_depth > 1:
         by_id = {t["id"]: t for t in trans}
@@ -63,10 +66,10 @@ def render_body(rec, spec, text_source, proprio_text):
     return body
 
 
-def encode(wm, cache, img_path):
-    if img_path not in cache:
-        cache[img_path] = wm.encode_frame(np.array(Image.open(img_path).convert("RGB")))
-    return cache[img_path]
+def encode(wm, cache, ref):
+    if ref not in cache:
+        cache[ref] = wm.encode_frame(np.asarray(load_frame(ref)))
+    return cache[ref]
 
 
 def run_cell(wm, spec, recs, text_source, proprio_text, cache, batch=256, ctxt=1):

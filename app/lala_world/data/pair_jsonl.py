@@ -5,8 +5,9 @@ import random
 import zlib
 
 import torchvision.transforms as T
-from PIL import Image
 from torch.utils.data import Dataset
+
+from app.lala_world.data.frames import data_root, load_frame
 
 DEFAULT_IMAGE_SIZE = 224
 DEFAULT_MEAN = (0.5, 0.5, 0.5)
@@ -36,6 +37,7 @@ class PairJsonlDataset(Dataset):
         action_field="action",
         max_samples=None,
         subsample_seed=0,
+        root=None,
     ):
         if split not in ("train", "val", "all"):
             raise ValueError(f"split must be train|val|all, got {split!r}")
@@ -57,15 +59,16 @@ class PairJsonlDataset(Dataset):
         self.domain_prefix = bool(domain_prefix)
         self.action_field = action_field
         self.transform = transform if transform is not None else default_transform(image_size, mean, std)
+        self.root = root if root is not None else data_root(jsonl_path)
 
     def __len__(self):
         return len(self.records)
 
-    def _load(self, path, rec_id):
+    def _load(self, ref, rec_id):
         try:
-            return self.transform(Image.open(path).convert("RGB"))
-        except (OSError, FileNotFoundError) as e:
-            raise RuntimeError(f"failed to load image for id={rec_id}: {path}") from e
+            return self.transform(load_frame(ref, self.root))
+        except Exception as e:
+            raise RuntimeError(f"failed to load image for id={rec_id}: {ref}") from e
 
     def __getitem__(self, i):
         r = self.records[i]

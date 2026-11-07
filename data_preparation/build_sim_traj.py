@@ -9,8 +9,13 @@ environments and 1 push for rope/granular. Six text fields are written per trans
   actions_lang6 / actions_lang4 proprio clause + qualitative (6- or 4-bin) action clause
   actions_lang6_no_proprio / actions_lang4_no_proprio   qualitative clause only
 
+Frames (root-relative, see app/lala_world/data/frames.py): wall, point_maze, rope and granular are decoded
+from the tensors into <env>/frames/<traj>/<t>.jpg; pusht refers to the source mp4
+("sim_raw/.../episode_XXX.mp4#<t>") and metaworld to one mp4 per episode written out of the parquet video
+column ("metaworld/videos/<traj>.mp4#<t>").
+
   python data_preparation/build_sim_traj.py --env wall --root data --stats-only   # specs/ + lang_bins/ (already shipped)
-  python data_preparation/build_sim_traj.py --env wall --root data --workers 24   # frames + jsonl/traj/wall.jsonl
+  python data_preparation/build_sim_traj.py --env wall --root data --workers 24   # jsonl/traj/wall.jsonl (+ wall/frames/)
 """
 
 import argparse
@@ -46,8 +51,14 @@ def _w(v, pos, neg):
     return f"{abs(v):.2f} {pos if v >= 0 else neg}"
 
 
-def save_jpeg(arr_hwc_uint8, path):
-    Image.fromarray(arr_hwc_uint8).save(path, quality=95)
+def check_frames(video, n, name):
+    """The mp4 (path or file object) must hold at least n frames."""
+    import av
+
+    with av.open(video) as c:
+        have = c.streams.video[0].frames
+    if have < n:
+        raise RuntimeError(f"{name}: {have} frames in the video, {n} expected")
 
 
 INTENSITY = {
@@ -100,28 +111,28 @@ class Metaworld:
     def units(self):
         return sorted(f for f in os.listdir(self.root) if f.endswith(".parquet"))
 
-    def iter_trajs(self, unit, with_frames):
+    def iter_trajs(self, unit, mode):
         import pyarrow.parquet as pq
 
         pf = pq.ParquetFile(os.path.join(self.root, unit))
-        cols = ["task", "seed", "episode", "states", "actions"] + (["video"] if with_frames else [])
+        cols = ["task", "seed", "episode", "states", "actions"] + (["video"] if mode else [])
         for rg in range(pf.num_row_groups):
             tb = pf.read_row_group(rg, columns=cols)
             for i in range(tb.num_rows):
                 states = np.asarray(tb["states"][i].as_py(), dtype=np.float64)[:-1]
                 actions = np.asarray(tb["actions"][i].as_py(), dtype=np.float64)
                 traj = f"{tb['task'][i].as_py()}_s{tb['seed'][i].as_py()}_e{tb['episode'][i].as_py():03d}"
-                get = None
-                if with_frames:
-                    video = tb["video"][i].as_py()["bytes"]
-
-                    def get(idxs, _v=video):
-                        import imageio
-
-                        frames = np.stack([fr for fr in imageio.get_reader(io.BytesIO(_v), format="mp4")])
-                        return frames[idxs]
-
-                yield traj, actions, states[:, :4], len(actions), get
+                rel = f"metaworld/videos/{traj}.mp4"
+                if mode:  # the parquet video bytes, written out once so that the frame refs can point at them
+                    data = tb["video"][i].as_py()["bytes"]
+                    dst = os.path.join(data_root(ROOT), rel)
+                    if not (os.path.exists(dst) and os.path.getsize(dst) == len(data)):
+                        os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        with open(dst + ".tmp", "wb") as f:
+                            f.write(data)
+                        os.replace(dst + ".tmp", dst)
+                    check_frames(io.BytesIO(data), len(actions), rel)
+                yield traj, actions, states[:, :4], len(actions), [f"{rel}#{t}" for t in range(len(actions))]
 
 
 class TensorEnv:
@@ -131,6 +142,21 @@ class TensorEnv:
     def units(self):
         n = self._n()
         return [list(range(i, min(i + self.chunk, n))) for i in range(0, n, self.chunk)]
+
+    def jpeg_frames(self, traj, n_frames, load, mode):
+        """<env>/frames/<traj>/<t>.jpg, written from load(range(n_frames)) (mode "write") or required to exist
+        (mode "check", --skip-frames); mode None (stats) only names them."""
+        rel = [f"{self.name}/frames/{traj}/{t:06d}.jpg" for t in range(n_frames)]
+        if mode == "check":
+            missing = [p for p in rel if not os.path.exists(os.path.join(data_root(ROOT), p))]
+            if missing:
+                raise RuntimeError(f"--skip-frames but missing {missing[0]} (+{len(missing) - 1} more)")
+        elif mode == "write":
+            imgs = load(list(range(n_frames)))
+            os.makedirs(os.path.join(data_root(ROOT), self.name, "frames", traj), exist_ok=True)
+            for img, p in zip(imgs, rel):
+                Image.fromarray(img).save(os.path.join(data_root(ROOT), p), quality=95)
+        return rel
 
 
 class PointMaze(TensorEnv):
@@ -170,19 +196,18 @@ class PointMaze(TensorEnv):
     def _n(self):
         return len(self._data()[2])
 
-    def iter_trajs(self, unit, with_frames):
+    def iter_trajs(self, unit, mode):
         st, ac, sl = self._data()
         for i in unit:
-            get = None
-            if with_frames:
 
-                def get(idxs, _i=i):
-                    import torch
+            def load(idxs, _i=i):
+                import torch
 
-                    img = torch.load(f"{self.root}/obses/episode_{_i:03d}.pth", map_location="cpu").numpy()
-                    return img[idxs].astype(np.uint8)
+                img = torch.load(f"{self.root}/obses/episode_{_i:03d}.pth", map_location="cpu").numpy()
+                return img[idxs].astype(np.uint8)
 
-            yield f"ep{i:04d}", ac[i, : sl[i]], st[i, : sl[i]], int(sl[i]), get
+            traj, T = f"ep{i:04d}", int(sl[i])
+            yield traj, ac[i, :T], st[i, :T], T, self.jpeg_frames(traj, T, load, mode)
 
 
 class Wall(TensorEnv):
@@ -218,22 +243,21 @@ class Wall(TensorEnv):
     def _n(self):
         return len(self._data()[0])
 
-    def iter_trajs(self, unit, with_frames):
+    def iter_trajs(self, unit, mode):
         st, ac = self._data()
         for i in unit:
-            get = None
-            if with_frames:
 
-                def get(idxs, _i=i):
-                    import torch
+            def load(idxs, _i=i):
+                import torch
 
-                    img = torch.load(f"{self.root}/obses/episode_{_i:03d}.pth", map_location="cpu").numpy()
-                    sel = img[idxs]
-                    if sel.shape[1] == 3 and sel.shape[-1] != 3:
-                        sel = sel.transpose(0, 2, 3, 1)
-                    return np.clip(np.rint(sel), 0, 255).astype(np.uint8)
+                img = torch.load(f"{self.root}/obses/episode_{_i:03d}.pth", map_location="cpu").numpy()
+                sel = img[idxs]
+                if sel.shape[1] == 3 and sel.shape[-1] != 3:
+                    sel = sel.transpose(0, 2, 3, 1)
+                return np.clip(np.rint(sel), 0, 255).astype(np.uint8)
 
-            yield f"ep{i:04d}", ac[i], st[i], ac.shape[1] + 1, get
+            traj, T = f"ep{i:04d}", ac.shape[1] + 1
+            yield traj, ac[i], st[i], T, self.jpeg_frames(traj, T, load, mode)
 
 
 class PushT(TensorEnv):
@@ -276,22 +300,15 @@ class PushT(TensorEnv):
     def _n(self):
         return len(self._data()[3])
 
-    def iter_trajs(self, unit, with_frames):
+    def iter_trajs(self, unit, mode):
         st, ac, vel, sl = self._data()
         for i in unit:
             T = int(sl[i])
             proprio = np.concatenate([st[i, :T, :2], vel[i, :T]], axis=1)
-            get = None
-            if with_frames:
-
-                def get(idxs, _i=i):
-                    import decord
-
-                    decord.bridge.set_bridge("native")
-                    vr = decord.VideoReader(f"{self.root}/obses/episode_{_i:03d}.mp4", num_threads=1)
-                    return vr.get_batch(list(idxs)).asnumpy()
-
-            yield f"ep{i:05d}", ac[i, :T], proprio, T, get
+            rel = f"sim_raw/pusht_noise/train/obses/episode_{i:03d}.mp4"
+            if mode:
+                check_frames(os.path.join(data_root(ROOT), rel), T, rel)
+            yield f"ep{i:05d}", ac[i, :T], proprio, T, [f"{rel}#{t}" for t in range(T)]
 
 
 # pybullet plane [ax, ay] <-> screen-aligned [h, v] (+h = screen right, +v = screen down), a 45-degree rotation.
@@ -321,21 +338,20 @@ class Deformable(TensorEnv):
     def _n(self):
         return len(self._actions())
 
-    def iter_trajs(self, unit, with_frames):
+    def iter_trajs(self, unit, mode):
         ac = self._actions()
         for i in unit:
             a = ac[i]
             net = np.concatenate([a[:, :2] @ DEFORM_R, (a[:, 2:] - a[:, :2]) @ DEFORM_R], axis=1)
-            get = None
-            if with_frames:
 
-                def get(idxs, _i=i):
-                    import torch
+            def load(idxs, _i=i):
+                import torch
 
-                    img = torch.load(f"{self.root}/{_i:06d}/obses.pth", map_location="cpu").numpy()
-                    return img[idxs].astype(np.uint8)
+                img = torch.load(f"{self.root}/{_i:06d}/obses.pth", map_location="cpu").numpy()
+                return img[idxs].astype(np.uint8)
 
-            yield f"ep{i:04d}", net, np.zeros((a.shape[0], 0)), a.shape[0], get
+            traj = f"ep{i:04d}"
+            yield traj, net, np.zeros((a.shape[0], 0)), a.shape[0], self.jpeg_frames(traj, a.shape[0], load, mode)
 
     def plan_space_block(self):
         """CEM variables u = [sx, sy, x_end, y_end]: screen-aligned start (as in the text) + raw end point
@@ -413,7 +429,7 @@ def run_stats(env, limit=None):
     nets, props, n_ep = [], [], 0
     units = env.units()[:limit] if limit else env.units()
     for unit in units:
-        for _, actions, proprio, n_frames, _ in env.iter_trajs(unit, with_frames=False):
+        for _, actions, proprio, n_frames, _ in env.iter_trajs(unit, None):
             n_ep += 1
             for _, net, pr in net_windows(actions, proprio, n_frames, env.window):
                 nets.append(net)
@@ -555,21 +571,9 @@ def build_unit(env_name, unit, skip_frames=False, root=None):
     spec, bins = load_spec(env_name), load_bins(env_name)
     as_ = np.array(spec["action_std"])
     pm, ps = np.array(spec["proprio_mean"]), np.array(spec["proprio_std"])
-    frames_root = os.path.join(data_root(root), env_name, "frames")
     records = []
     counts = {nb: [{"neg": [0] * (nb // 2), "pos": [0] * (nb // 2)} for _ in env.lang_dims] for nb in (6, 4)}
-    for traj, actions, proprio, n_frames, get_frames in env.iter_trajs(unit, with_frames=not skip_frames):
-        tdir = os.path.join(frames_root, traj)
-        paths = [os.path.join(tdir, f"{t:06d}.jpg") for t in range(n_frames)]
-        if skip_frames:
-            missing = [p for p in paths if not os.path.exists(p)]
-            if missing:
-                raise RuntimeError(f"--skip-frames but missing {missing[0]} (+{len(missing) - 1} more)")
-        else:
-            imgs = get_frames(list(range(n_frames)))
-            os.makedirs(tdir, exist_ok=True)
-            for t in range(n_frames):
-                save_jpeg(imgs[t], paths[t])
+    for traj, actions, proprio, n_frames, frames in env.iter_trajs(unit, "check" if skip_frames else "write"):
         sem, sem_np, l6, l6_np, l4, l4_np = [], [], [], [], [], []
         raw_net, raw_pr = [], []
         for _, net, pr in net_windows(actions, proprio, n_frames, env.window):
@@ -599,7 +603,7 @@ def build_unit(env_name, unit, skip_frames=False, root=None):
             {
                 "dataset": env_name,
                 "id": f"{env_name}_traj/{traj}",
-                "frames": paths,
+                "frames": frames,
                 "actions_semantic": sem,
                 "actions_semantic_no_proprio": sem_np,
                 "actions_lang6": l6,
@@ -658,7 +662,7 @@ def main():
     ap.add_argument("--stats-only", action="store_true")
     ap.add_argument("--workers", type=int, default=24)
     ap.add_argument("--limit", type=int, default=None, help="work units (smoke); skips the total/bin-count checks")
-    ap.add_argument("--skip-frames", action="store_true", help="frames already exist: verify only")
+    ap.add_argument("--skip-frames", action="store_true", help="JPEG frames already exist: verify only")
     ap.add_argument("--out-suffix", default="")
     ap.add_argument("--spec-dir", default=SPEC_DIR)
     ap.add_argument("--bins-dir", default=BINS_DIR)

@@ -29,7 +29,7 @@ openvid() {
   if [ ! -f "$ROOT/openvid_raw/outputs/captions.jsonl" ]; then
     echo "captions.jsonl not found: run data_preparation/openvid/caption_sequences.py (needs a VLM endpoint), then re-run"; return 1
   fi
-  [ -f "$ROOT/jsonl/traj/openvid.jsonl" ] || python $D/openvid/build_openvid_traj.py --check-frames all
+  [ -f "$ROOT/jsonl/traj/openvid.jsonl" ] || python $D/openvid/build_openvid_traj.py --workers "$WORKERS"
   python $D/openvid/validate_openvid_traj.py
 }
 edit() {

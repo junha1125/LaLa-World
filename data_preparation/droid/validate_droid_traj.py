@@ -1,5 +1,5 @@
-"""Re-validate jsonl/traj/droid.jsonl independently of the builder (schema, ids, totals vs spec,
-frames on disk for a sample, byte-identical re-rendering from action_raw).
+"""Re-validate jsonl/traj/droid.jsonl independently of the builder (schema, ids, totals vs spec, frame refs
+of a sample decodable from the source videos, byte-identical re-rendering from action_raw).
 
   python data_preparation/droid/validate_droid_traj.py --root data [--tokenizer hf-models/Qwen3.5-0.8B]
 """
@@ -19,11 +19,25 @@ import build_droid_traj as B  # noqa: E402
 from common import add_root_arg, data_root  # noqa: E402
 
 
+def decode_frame(video, i):
+    import av
+
+    with av.open(video) as c:
+        s = c.streams.video[0]
+        ticks = round(1 / (s.time_base * s.average_rate))
+        c.seek(i * ticks, stream=s, backward=True, any_frame=False)
+        for fr in c.decode(s):
+            if fr.pts // ticks == i:
+                return fr.to_ndarray(format="rgb24")
+    raise RuntimeError(f"{video}: frame {i} not decoded")
+
+
 def main():
     ap = argparse.ArgumentParser()
     add_root_arg(ap)
     ap.add_argument("--jsonl", default=None)
-    ap.add_argument("--frames-sample", type=int, default=300)
+    ap.add_argument("--frames-sample", type=int, default=300, help="episodes whose refs are range-checked")
+    ap.add_argument("--decode-sample", type=int, default=30, help="episodes (of the sample) with a frame decode")
     ap.add_argument("--parity-n", type=int, default=400)
     ap.add_argument("--tokenizer", default=None, help="optional tokenizer path/id to report the longest text")
     args = ap.parse_args()
@@ -85,18 +99,27 @@ def main():
     print(f"val episodes (crc32%50==0): {n_val}")
     print(f"render parity ok: {parity_done} transitions x 3 fields re-rendered byte-identical")
 
-    miss = extra = 0
-    for fpaths, rid in frame_check_eps:
-        for p in fpaths:
-            if not os.path.exists(p):
-                miss += 1
-                print(f"MISSING {p}")
-        on_disk = len(os.listdir(os.path.dirname(fpaths[0])))
-        if on_disk != len(fpaths):
-            extra += 1
-            print(f"{rid}: dir has {on_disk} files, jsonl refs {len(fpaths)}")
-    assert miss == 0 and extra == 0
-    print(f"frames ok: {len(frame_check_eps)} sampled episodes, all refs exist, dir counts match")
+    import av
+
+    step, fps = B.grid_step()
+    n_frames, decoded = {}, 0
+    for k, (refs, rid) in enumerate(frame_check_eps):
+        videos = {p.rsplit("#", 1)[0] for p in refs}
+        assert len(videos) == 1, (rid, videos)
+        video = os.path.join(root, videos.pop())
+        idx = [int(p.rsplit("#", 1)[1]) for p in refs]
+        assert idx == list(range(idx[0], idx[0] + step * len(idx), step)), (rid, "not a grid")
+        if video not in n_frames:
+            with av.open(video) as c:
+                n_frames[video] = c.streams.video[0].frames
+        assert idx[-1] < n_frames[video], (rid, idx[-1], n_frames[video])
+        if k < args.decode_sample:
+            for i in (idx[0], idx[-1]):
+                frame = decode_frame(video, i)
+                assert frame.shape[2] == 3 and frame.shape[:2] == tuple(B.frame_shape()[:2]), (rid, i, frame.shape)
+                decoded += 1
+    print(f"frames ok: {len(frame_check_eps)} sampled episodes in {len(n_frames)} videos, grid refs in range, "
+          f"{decoded} frames decoded")
 
     if args.tokenizer:
         from transformers import AutoTokenizer

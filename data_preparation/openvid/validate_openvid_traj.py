@@ -1,10 +1,11 @@
 """Re-validate jsonl/traj/openvid.jsonl against sequences.jsonl and captions.jsonl (schema, ids, split guard,
-frames on disk for a sample).
+frame refs against a fresh tar index, JPEG bytes readable for a sample).
 
   python data_preparation/openvid/validate_openvid_traj.py --root data [--tokenizer hf-models/Qwen3.5-0.8B]
 """
 import argparse
 import heapq
+import io
 import json
 import os
 import random
@@ -12,7 +13,11 @@ import sys
 from collections import defaultdict
 from zlib import crc32
 
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from build_openvid_traj import ref_prefix, tar_index  # noqa: E402
 from common import add_root_arg, data_root  # noqa: E402
 
 LANG_FIELDS = ("actions_lang6", "actions_lang6_no_proprio", "actions_lang4", "actions_lang4_no_proprio")
@@ -24,6 +29,7 @@ def main():
     ap.add_argument("--jsonl", default=None)
     ap.add_argument("--openvid-root", default=None)
     ap.add_argument("--frames-sample", type=int, default=300)
+    ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--tok-top", type=int, default=200)
     ap.add_argument("--val-mod", type=int, default=50)
     ap.add_argument("--seed", type=int, default=0)
@@ -33,11 +39,12 @@ def main():
     root = args.openvid_root or os.path.join(data, "openvid_raw")
     jsonl = args.jsonl or os.path.join(data, "jsonl", "traj", "openvid.jsonl")
 
+    index, prefix = tar_index(root, args.workers), ref_prefix(data, root)
     src_frames, src_video = {}, {}
     with open(os.path.join(root, "sequences.jsonl")) as f:
         for line in f:
             r = json.loads(line)
-            src_frames[r["id"]] = [os.path.join(root, p) for p in r["frames"]]
+            src_frames[r["id"]] = [f"{prefix}/{index[p]}" for p in r["frames"]]
             src_video[r["id"]] = r["video"]
     src_caps = defaultdict(dict)
     with open(os.path.join(root, "outputs", "captions.jsonl")) as f:
@@ -67,7 +74,7 @@ def main():
             raw = r["action_raw"]
             assert raw["net_action"] == [] and raw["proprio"] == [], rid
             assert len(raw["timestamps"]) == F and raw["video"] == src_video[sid], rid
-            assert r["frames"] == src_frames[sid], f"{rid}: frame paths differ from sequences.jsonl"
+            assert r["frames"] == src_frames[sid], f"{rid}: frame refs differ from the tar index"
             want = src_caps[sid]
             assert len(want) == T, (rid, len(want), T)
             for u, t in enumerate(r["actions_semantic"]):
@@ -91,18 +98,18 @@ def main():
     straddle = [c for c, s in clip_split.items() if len(s) > 1]
     assert not straddle, f"{len(straddle)} clips straddle train/val (e.g. {straddle[:3]})"
     print(f"split guard ok: {len(clip_split)} clips in a single split | val sequences {n_val} | train/val transitions {n_tr - n_tr_val}/{n_tr_val}")
-    miss = extra = 0
-    for rid, paths in frame_check:
-        for p in paths:
-            if not os.path.exists(p):
-                miss += 1
-                print(f"MISSING {p}")
-        on_disk = len(os.listdir(os.path.dirname(paths[0])))
-        if on_disk != len(paths):
-            extra += 1
-            print(f"{rid}: dir has {on_disk} files, jsonl refs {len(paths)}")
-    assert miss == 0 and extra == 0
-    print(f"frames ok: {len(frame_check)} sampled sequences")
+    n_img = 0
+    for rid, refs in frame_check:
+        for ref in refs:
+            path, loc = ref.rsplit("#", 1)
+            off, size = (int(x) for x in loc.split("+"))
+            with open(os.path.join(data, path), "rb") as f:
+                f.seek(off)
+                buf = f.read(size)
+            assert buf[:2] == b"\xff\xd8" and buf[-2:] == b"\xff\xd9", (rid, ref, "not a JPEG")
+            assert Image.open(io.BytesIO(buf)).size[0] > 0, (rid, ref)
+            n_img += 1
+    print(f"frames ok: {len(frame_check)} sampled sequences, {n_img} tar members are JPEGs")
     if args.tokenizer:
         from transformers import AutoTokenizer
 

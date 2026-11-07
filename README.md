@@ -101,8 +101,9 @@ bash data_preparation/prepare_data.sh eval     --root data   # planning-only dat
 bash data_preparation/prepare_data.sh world    --root data   # all of the above
 ```
 
-Outputs: `data/jsonl/traj/<dataset>.jsonl` (one line per episode, frames under `data/<dataset>/frames/`) and
-`data/jsonl/pair/{omniedit,sharegpt}.jsonl`. The action-text normalization specs used by both the builders and
+Outputs: `data/jsonl/traj/<dataset>.jsonl` (one line per episode; a frame is a JPEG under `data/<dataset>/frames/`
+for Wall, PointMaze, Rope and Granular, and a reference into the source mp4 or frame tar otherwise, see
+`app/lala_world/data/frames.py`) and `data/jsonl/pair/{omniedit,sharegpt}.jsonl`. The action-text normalization specs used by both the builders and
 the planner are shipped in `data_preparation/specs/` and `data_preparation/lang_bins/`.
 
 The OpenVid frame sequences and change captions are on the Hub:

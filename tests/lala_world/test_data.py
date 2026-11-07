@@ -5,6 +5,7 @@ import torch
 from PIL import Image
 
 from app.lala_world.data import PairJsonlDataset, TrajCollator, TrajJsonlDataset, build_dataset, is_val_id
+from app.lala_world.data.frames import data_root, split_ref
 from app.lala_world.losses import build_loss
 from tests.conftest import QWEN35, needs_qwen
 
@@ -185,3 +186,66 @@ def test_losses():
         build_loss({"kind": "wm_regression", "l2_weight": 0.0})
     with pytest.raises(ValueError, match="unknown loss"):
         build_loss({"kind": "mystery"})
+
+
+def _gray_id(img):
+    return round((float(img.mean()) * 0.5 + 0.5) * 255 / 16)
+
+
+def write_ref_jsonl(tmp_path):
+    """Three synthetic episodes with frames of gray level k * 16: mp4 frames, tar members, image files."""
+    import tarfile
+
+    import av
+    import numpy as np
+
+    root = tmp_path / "data"
+    (root / "jsonl" / "traj").mkdir(parents=True)
+    (root / "img").mkdir()
+    with av.open(str(root / "vid.mp4"), "w") as c:
+        s = c.add_stream("mpeg4", rate=10)
+        s.width = s.height = 32
+        s.pix_fmt = "yuv420p"
+        for k in range(F):
+            frame = av.VideoFrame.from_ndarray(np.full((32, 32, 3), k * 16, dtype=np.uint8), format="rgb24")
+            for pkt in s.encode(frame):
+                c.mux(pkt)
+        for pkt in s.encode():
+            c.mux(pkt)
+    paths = []
+    for k in range(F):
+        p = root / "img" / f"{k:02d}.jpg"
+        Image.new("RGB", (32, 32), (k * 16,) * 3).save(p, quality=95)
+        paths.append(p)
+    with tarfile.open(root / "frames.tar", "w") as tf:
+        for p in paths:
+            tf.add(p, arcname=p.name)
+    with tarfile.open(root / "frames.tar") as tf:
+        tar_refs = [f"frames.tar#{m.offset_data}+{m.size}" for m in tf.getmembers()]
+    frames = {"vid": [f"vid.mp4#{k}" for k in range(F)], "tar": tar_refs, "img": [str(p) for p in paths]}
+    path = root / "jsonl" / "traj" / "ref.jsonl"
+    with open(path, "w") as f:
+        for i, (kind, fr) in enumerate(frames.items()):
+            rec = {"dataset": kind, "id": f"{kind}_traj/ep{i}", "frames": fr}
+            rec["actions_semantic_no_proprio"] = [f"{kind} {u}" for u in range(F - 5)]
+            f.write(json.dumps(rec) + "\n")
+    return path
+
+
+def test_traj_frame_refs(tmp_path):
+    assert data_root("/a/jsonl/traj/x.jsonl") == "/a" and data_root("/a/b/x.jsonl") == "/a/b"
+    assert split_ref("v.mp4#12") == ("v.mp4", 12) and split_ref("t.tar#512+9") == ("t.tar", (512, 9))
+    assert split_ref("/a/b.jpg") == ("/a/b.jpg", None)
+    path = write_ref_jsonl(tmp_path)
+    assert data_root(path) == str(tmp_path / "data")
+    ds = TrajJsonlDataset(path, split="all", clip_len=8)
+    assert len(ds) == 3 * (F - 5)
+    for i0, kind in ((0, "vid"), (F - 5, "tar"), (2 * (F - 5), "img")):
+        torch.manual_seed(0)
+        for _ in range(12):
+            item = ds[i0 + 10]
+            d = len(item["frames"])
+            assert [_gray_id(fr) for fr in item["frames"]] == list(range(10 - 5 * (d - 1), 11, 5))
+            assert _gray_id(item["target"]) == 15 and item["meta"]["dataset"] == kind
+    with pytest.raises(RuntimeError, match="failed to load frames"):
+        TrajJsonlDataset(path, split="all", root=str(tmp_path))[0]

@@ -5,8 +5,13 @@ One action = the end-effector delta between consecutive grid frames:
 [dx, dy, dz (m), droll, dpitch, dyaw (rad), dgrip]; the first six are continuous (spec/bins), dgrip is
 rendered as close/open/hold. There is no proprio text.
 
+Frames are not extracted: grid frame t of an episode is
+"sim_raw/droid_lerobot/videos/<cam>/chunk-CCC/file-FFF.mp4#<i>" with i = round(from_timestamp * fps) + step * t,
+a frame index into the source AV1 video (app/lala_world/data/frames.py decodes it with PyAV). About 300 episodes
+share one file.
+
   python data_preparation/droid/build_droid_traj.py --root data --stats-only   # specs/droid_v1.yaml + lang_bins/droid_v1.yaml
-  python data_preparation/droid/build_droid_traj.py --root data --workers 48   # frames + jsonl/traj/droid.jsonl
+  python data_preparation/droid/build_droid_traj.py --root data --workers 24   # jsonl/traj/droid.jsonl
 """
 import argparse
 import functools
@@ -14,7 +19,6 @@ import glob
 import json
 import math
 import os
-import subprocess
 import sys
 from bisect import bisect_right
 from concurrent.futures import ProcessPoolExecutor
@@ -22,7 +26,6 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 import yaml
-from PIL import Image
 from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,7 +57,7 @@ ROOT = None  # set in main()
 
 def paths():
     root = data_root(ROOT)
-    return root, os.path.join(root, "sim_raw", "droid_lerobot"), os.path.join(root, "droid", "frames")
+    return root, os.path.join(root, "sim_raw", "droid_lerobot")
 
 
 def phrases(kind, direction, n_bins):
@@ -77,15 +80,21 @@ def render_semantic(a):
 
 @functools.lru_cache(maxsize=1)
 def grid_step():
-    _, raw, _ = paths()
+    """(grid step in native frames, native fps)."""
+    _, raw = paths()
     info = json.load(open(os.path.join(raw, "meta", "info.json")))
-    h, w, _ = info["features"][VIDEO_KEY]["shape"]
-    return max(1, round(info["fps"] / 4.0)), h, w
+    return max(1, round(info["fps"] / 4.0)), info["fps"]
+
+
+def frame_shape():
+    _, raw = paths()
+    info = json.load(open(os.path.join(raw, "meta", "info.json")))
+    return info["features"][VIDEO_KEY]["shape"]
 
 
 @functools.lru_cache(maxsize=1)
 def episode_index():
-    _, raw, _ = paths()
+    _, raw = paths()
     rows = []
     for f in sorted(glob.glob(os.path.join(raw, "meta", "episodes", "chunk-*", "file-*.parquet"))):
         rows.append(pd.read_parquet(f, columns=[
@@ -108,8 +117,8 @@ def units():
 
 
 def iter_unit_actions(unit, limit_episodes=None):
-    step, _, _ = grid_step()
-    _, raw, _ = paths()
+    step, _ = grid_step()
+    _, raw = paths()
     dch, dfi = unit
     dpath = os.path.join(raw, "data", f"chunk-{dch:03d}", f"file-{dfi:03d}.parquet")
     df = pd.read_parquet(dpath, columns=[
@@ -137,18 +146,6 @@ def iter_unit_actions(unit, limit_episodes=None):
         yield ep, vch, vfi, vts, len(grid), np.round(acts, 6)
 
 
-def extract_grid_frames(vts, F, mp4):
-    step, h, w = grid_step()
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", "1", "-ss", f"{vts:.6f}", "-i", mp4,
-           "-vf", f"select='not(mod(n\\,{step}))'", "-vsync", "0", "-frames:v", str(F),
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if p.returncode != 0 or len(p.stdout) != F * h * w * 3:
-        raise RuntimeError(f"ffmpeg {mp4} vts={vts}: rc={p.returncode} "
-                           f"bytes={len(p.stdout)}!={F * h * w * 3} {p.stderr[-300:]!r}")
-    return np.frombuffer(p.stdout, dtype=np.uint8).reshape(F, h, w, 3)
-
-
 def stats_unit(unit):
     nets, n_ep, grip_cnt = [], 0, {"close": 0, "open": 0, "hold": 0}
     for _, _, _, _, _, acts in iter_unit_actions(unit):
@@ -173,7 +170,7 @@ def run_stats(workers, limit=None):
     nets = np.concatenate(nets)
     n_tr = len(nets)
     c6, dg = nets[:, :6], nets[:, 6]
-    step, _, _ = grid_step()
+    step, _ = grid_step()
 
     spec = {
         "spec_version": 3,
@@ -188,8 +185,9 @@ def run_stats(workers, limit=None):
         "net_window": WINDOW,
         "frame_grid": {
             "native_fps": 15, "step": step, "dt_sec": round(step / 15.0, 6),
-            "note": f"frames/<ep>/<t:06d>.jpg: t = grid index, native index = step*t. Camera {VIDEO_KEY} "
-                    "(fixed external camera, placement differs per scene; direction words are in the robot base frame)",
+            "note": f"grid frame t = <mp4>#<round(from_timestamp*native_fps) + step*t> of the source video. "
+                    f"Camera {VIDEO_KEY} (fixed external camera, placement differs per scene; direction words are "
+                    "in the robot base frame)",
         },
         "action_dim": 6,
         "action_dims": ACTION_KEYS,
@@ -293,19 +291,15 @@ def load_spec_bins():
 
 def build_unit(unit, limit_episodes=None):
     spec, bins = load_spec_bins()
-    _, raw, frames_root = paths()
+    step, fps = grid_step()
     std6 = np.array(spec["action_std"])
     records = []
     counts = {nb: [{"neg": [0] * (nb // 2), "pos": [0] * (nb // 2)} for _ in LANG_DIMS] for nb in (6, 4)}
     for ep, vch, vfi, vts, F, acts in iter_unit_actions(unit, limit_episodes):
-        tdir = os.path.join(frames_root, f"ep{ep:06d}")
-        fpaths = [os.path.join(tdir, f"{t:06d}.jpg") for t in range(F)]
-        if not all(os.path.exists(p) for p in fpaths):
-            mp4 = os.path.join(raw, "videos", VIDEO_KEY, f"chunk-{vch:03d}", f"file-{vfi:03d}.mp4")
-            imgs = extract_grid_frames(vts, F, mp4)
-            os.makedirs(tdir, exist_ok=True)
-            for t in range(F):
-                Image.fromarray(imgs[t]).save(fpaths[t], quality=95)
+        base = round(vts * fps)
+        if abs(vts * fps - base) > 1e-3:
+            raise RuntimeError(f"ep{ep}: from_timestamp {vts} is not on the {fps} fps frame grid")
+        mp4 = f"sim_raw/droid_lerobot/videos/{VIDEO_KEY}/chunk-{vch:03d}/file-{vfi:03d}.mp4"
         sem, l6, l4 = [], [], []
         for a in acts:
             sem.append(render_semantic(a))
@@ -325,7 +319,7 @@ def build_unit(unit, limit_episodes=None):
         records.append({
             "dataset": "droid",
             "id": f"droid_traj/ep{ep:06d}",
-            "frames": fpaths,
+            "frames": [f"{mp4}#{base + step * t}" for t in range(F)],
             "actions_semantic": sem,
             "actions_semantic_no_proprio": sem,
             "actions_lang6": l6,
@@ -340,17 +334,19 @@ def build_unit(unit, limit_episodes=None):
 
 def run_build(workers, limit=None, out_suffix="", limit_episodes=None):
     spec, bins = load_spec_bins()
-    root, _, _ = paths()
+    root, _ = paths()
     us = units()[:limit] if limit else units()
     os.makedirs(os.path.join(root, "jsonl", "traj"), exist_ok=True)
     out_path = os.path.join(root, "jsonl", "traj", f"droid{out_suffix}.jsonl")
     n_tr = n_ep = 0
+    videos = set()
     total = {nb: [{"neg": [0] * (nb // 2), "pos": [0] * (nb // 2)} for _ in LANG_DIMS] for nb in (6, 4)}
     with ProcessPoolExecutor(max_workers=workers) as ex, open(out_path + ".tmp", "w") as f:
         for records, counts in ex.map(build_unit, us, [limit_episodes] * len(us)):
             for r in records:
                 f.write(json.dumps(r) + "\n")
                 n_tr += len(r["actions_semantic"])
+                videos.add(r["frames"][0].rsplit("#", 1)[0])
             n_ep += len(records)
             for nb in (6, 4):
                 for j in range(len(LANG_DIMS)):
@@ -358,6 +354,9 @@ def run_build(workers, limit=None, out_suffix="", limit_episodes=None):
                         total[nb][j][side] = [a + b for a, b in zip(total[nb][j][side], counts[nb][j][side])]
             print(f"\rdroid: {n_ep} episodes / {n_tr}/{spec['n_records']} transitions", end="", flush=True)
     print()
+    missing = [v for v in sorted(videos) if not os.path.exists(os.path.join(root, v))]
+    if missing:
+        raise RuntimeError(f"droid: {len(missing)} referenced videos missing, e.g. {missing[:3]}")
     if limit is None and limit_episodes is None:
         if n_tr != spec["n_records"] or n_ep != spec["n_episodes"]:
             raise RuntimeError(f"droid: built {n_ep} ep/{n_tr} tr != spec {spec['n_episodes']}/{spec['n_records']}")
@@ -369,7 +368,7 @@ def run_build(workers, limit=None, out_suffix="", limit_episodes=None):
                     if got != want:
                         raise RuntimeError(f"droid/{dim['key']} bins{nb} {side} counts {got} != yaml {want}")
     os.replace(out_path + ".tmp", out_path)
-    print(f"== droid: {n_ep} episodes, {n_tr} transitions -> {out_path}")
+    print(f"== droid: {n_ep} episodes, {n_tr} transitions, {len(videos)} videos -> {out_path}")
 
 
 def main():

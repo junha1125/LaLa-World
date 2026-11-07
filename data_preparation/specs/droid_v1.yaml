@@ -12,7 +12,7 @@ frame_grid:
   native_fps: 15
   step: 4
   dt_sec: 0.266667
-  note: 'frames/<ep>/<t:06d>.jpg: t = grid index, native index = step*t. Camera observation.images.exterior_1_left
+  note: 'grid frame t = <mp4>#<round(from_timestamp*native_fps) + step*t> of the source video. Camera observation.images.exterior_1_left
     (fixed external camera, placement differs per scene; direction words are in the robot base frame)'
 action_dim: 6
 action_dims:
