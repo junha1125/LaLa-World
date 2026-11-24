@@ -73,8 +73,13 @@ bash scripts/download_models.sh     # hf-models/: Qwen3.5-0.8B, DINOv2 ViT-S/14,
 ```
 
 **Simulators for planning evaluation.** Wall, PointMaze, Push-T and Meta-World come with the `sim` extra
-(`export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa` for Meta-World). Rope and Granular need the PyFleX build
-from [DINO-WM](https://github.com/gaoyuezhou/dino_wm); point `PYFLEX_HOME` at it.
+(`export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa` for Meta-World). Rope and Granular need PyFleX, built below from
+the copy [DINO-WM](https://github.com/gaoyuezhou/dino_wm) uses (needs a CUDA toolkit and NVIDIA EGL,
+`NVIDIA_DRIVER_CAPABILITIES=all` in a container); RoboCasa planning uses the RoboCasa venv below.
+
+```bash
+bash scripts/install_sim_envs.sh pyflex      # third_party/AdaptiGraph (or set PYFLEX_HOME)
+```
 
 **Simulators for policy evaluation.** LIBERO and RoboCasa pin their own `robosuite`/`mujoco`, so the evaluation
 drivers use two small venvs that share the main site-packages:

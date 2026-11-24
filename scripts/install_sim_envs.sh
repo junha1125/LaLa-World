@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Simulator environments that need their own venv (they pin a different mujoco / robosuite than the planning stack).
+# Simulators outside the main environment (RoboCasa / LIBERO pin their own mujoco / robosuite; PyFleX is compiled).
 #   bash scripts/install_sim_envs.sh robocasa   # RoboCasa v0.2 + robosuite 1.5.1 + kitchen assets (~20 GB)   -> third_party/venv-robocasa
 #   bash scripts/install_sim_envs.sh libero     # LIBERO + robosuite 1.4.1 + mujoco 3.3.2                       -> third_party/venv-libero
+#   bash scripts/install_sim_envs.sh pyflex     # PyFleX for rope / granular (needs a CUDA toolkit and EGL)      -> third_party/AdaptiGraph
 #   bash scripts/install_sim_envs.sh all
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,6 +32,8 @@ f.write_text(s)
 PY
   python -m pip install --no-deps -e "$TP/robocasa"
   [ -d "$TP/robocasa/robocasa/models/assets/objects/objaverse" ] || python "$TP/robocasa/robocasa/scripts/download_kitchen_assets.py" < <(printf 'y\n%.0s' {1..20})
+  [ -d "$TP/robocasa/robocasa/models/assets/objects/aigen_objs" ] || (cd "$TP/robocasa/robocasa/scripts" &&
+    python -c "from download_kitchen_assets import *; download_and_extract_zip(**DOWNLOAD_ASSET_REGISTRY['aigen_objs'])")
   [ -x "$TP/venv-robocasa/bin/python" ] || python -m venv --system-site-packages "$TP/venv-robocasa"
   link_main_site "$TP/venv-robocasa"
   "$TP/venv-robocasa/bin/pip" install -c <(echo "$NUMPY_PIN") mujoco==3.2.6
@@ -53,4 +56,32 @@ datasets: $TP/datasets
 assets: $TP/LIBERO/libero/libero/assets
 CFG
   MUJOCO_GL=egl PYOPENGL_PLATFORM=egl "$TP/venv-libero/bin/python" -c "import robosuite, mujoco, libero; print('libero ok, robosuite', robosuite.__version__, 'mujoco', mujoco.__version__)"
+fi
+
+if [ "$WHAT" = pyflex ] || [ "$WHAT" = all ]; then
+  # DINO-WM's PyFleX (AdaptiGraph), built without docker. The prebuilt FleX libraries use CUDA 9's runtime API (pre-10.1
+  # launch calls, old struct layouts), so they are linked against cudart 9.2, plus glibc's dropped __powf_finite.
+  if command -v apt-get >/dev/null && [ "$(id -u)" = 0 ]; then
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake libegl-dev libgl-dev freeglut3-dev
+  fi
+  python -m pip install pybind11
+  PF=$TP/AdaptiGraph
+  [ -d "$PF" ] || git clone https://github.com/Boey-li/AdaptiGraph "$PF"
+  git -C "$PF" checkout -q a7c75357793422e9108c36f58c6928f3f8a123ad
+  CUDART=$TP/cudart-9.2/libcudart_static.a
+  if [ ! -f "$CUDART" ]; then
+    mkdir -p "$(dirname "$CUDART")"
+    DEB=$(dirname "$CUDART")/cuda-cudart-dev-9-2_9.2.148-1_amd64.deb
+    curl -fL -o "$DEB" "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu1604/x86_64/$(basename "$DEB")"
+    echo "5d9c8b61fec04cd61ca4ce7b83151477681e4c1bbe1ca493788e4be9620cab7e  $DEB" | sha256sum -c -
+    dpkg-deb --fsys-tarfile "$DEB" | tar -xO ./usr/local/cuda-9.2/targets/x86_64-linux/lib/libcudart_static.a > "$CUDART"
+  fi
+  B=$PF/PyFleX/bindings/build
+  rm -rf "$B" && mkdir -p "$B"  # the checkout ships a stale CMake cache
+  printf '#include <math.h>\nextern "C" float __powf_finite(float x, float y) { return powf(x, y); }\n' |
+    g++ -x c++ -O2 -fPIC -c - -o "$B/powf_finite.o"
+  (cd "$B" && export PYFLEXROOT=$PF/PyFleX && cmake .. -Wno-dev -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
+    -DCUDA_cudart_static_LIBRARY="$CUDART" -DCMAKE_MODULE_LINKER_FLAGS="$B/powf_finite.o" && make -j8)
+  PYFLEX_HOME=$PF python -c "import evals.simu_env_planning.envs.deformable; print('pyflex ok')"
 fi

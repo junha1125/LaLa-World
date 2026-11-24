@@ -39,7 +39,7 @@ dependencies = [
 [project.optional-dependencies]
 # simulators for LaLa-World planning (Wall / PointMaze / Push-T / Meta-World); rope and granular need PyFleX (see README)
 sim = [
-    "mujoco",
+    "mujoco==3.11.0",
     "gymnasium>=1.2",
     "gym",
     "pygame",

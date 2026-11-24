@@ -1,17 +1,17 @@
 """Rope / granular deformable planning envs (port of DINO-WM's FlexEnvWrapper).
 
 1 action = 1 push macro [x_start, y_start, x_end, y_end] in pybullet plane coordinates (the text space is the
-screen-aligned [sx, sy, dx, dy]; run_planning converts before stepping). Needs the compiled PyFleX runtime at
-$PYFLEX_HOME (a directory holding PyFleX/bindings/build and nvgl/10_nvidia.json) plus pybullet and bs4.
+screen-aligned [sx, sy, dx, dy]; run_planning converts before stepping). Needs the PyFleX build at
+$PYFLEX_HOME/PyFleX (default third_party/AdaptiGraph, scripts/install_sim_envs.sh pyflex) plus pybullet and bs4.
 """
 
 import math
 import os
 import sys
 
-PYFLEX_HOME = os.environ.get("PYFLEX_HOME", os.path.expanduser("~/pyflex"))
+_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+PYFLEX_HOME = os.environ.get("PYFLEX_HOME", os.path.join(_REPO, "third_party", "AdaptiGraph"))
 os.environ.setdefault("PYFLEXROOT", f"{PYFLEX_HOME}/PyFleX")
-os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", f"{PYFLEX_HOME}/nvgl/10_nvidia.json")
 os.environ.setdefault("EGL_GPU", "0")
 _build = f"{os.environ['PYFLEXROOT']}/bindings/build"
 if os.path.isdir(_build) and _build not in sys.path:
