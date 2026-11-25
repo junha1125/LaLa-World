@@ -20,6 +20,7 @@ DYN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proprio_dyn
 # R is its own inverse: env start = [sx, sy] @ R, env end = [sx + dx, sy + dy] @ R.
 DEFORM_R = np.array([[-1.0, 1.0], [1.0, 1.0]]) / np.sqrt(2.0)
 DEFORM_ENVS = ("rope", "granular")
+PER_DIM_CLIP = ("cube",)
 
 
 def load_spec(env_name):
@@ -67,6 +68,22 @@ SEMANTIC_TEMPLATES = {
         lambda a: f"put the board {_w(a[0], 'right of', 'left of')} center, {_w(a[1], 'below', 'above')} center, "
         f"then push the pile {_w(a[2], 'right', 'left')} and {_w(a[3], 'down', 'up')}",
     ),
+    # cube / reacher: mirror build_sim_traj.py Cube / Reacher.
+    "cube": (
+        lambda p: f"the robot gripper is {_w(p[0], 'ahead of', 'behind')} center, "
+        f"{_w(p[1], 'right of', 'left of')} center, {_w(p[2], 'above', 'below')} center, "
+        f"grip {abs(p[3]):.2f} more {'closed' if p[3] >= 0 else 'open'} than usual",
+        lambda a: f"move the gripper {_w(a[0], 'forward', 'backward')}, {_w(a[1], 'right', 'left')}, "
+        f"{_w(a[2], 'up', 'down')}, turn it {_w(a[3], 'counterclockwise', 'clockwise')} and "
+        f"{'tighten' if a[4] >= 0 else 'loosen'} the grip by {abs(a[4]):.2f}",
+    ),
+    "reacher": (
+        lambda p: f"the fingertip is {_w(p[0], 'right of', 'left of')} center, {_w(p[1], 'above', 'below')} center, "
+        f"the shoulder turning {_w(p[2], 'counterclockwise', 'clockwise')} and "
+        f"the elbow {_w(p[3], 'counterclockwise', 'clockwise')}",
+        lambda a: f"turn the shoulder with torque {_w(a[0], 'counterclockwise', 'clockwise')} and "
+        f"the elbow with torque {_w(a[1], 'counterclockwise', 'clockwise')}",
+    ),
 }
 
 LANG_TEMPLATES = {
@@ -76,6 +93,8 @@ LANG_TEMPLATES = {
     "metaworld": "move the gripper {0}, {1}, {2} and {3}",
     "rope": "place the stick {0} and {1}, then push the rope {2} and {3}",
     "granular": "place the board {0} and {1}, then push the pile {2} and {3}",
+    "cube": "move the gripper {0}, {1}, {2}, turn it {3} and {4}",
+    "reacher": "turn the shoulder {0} and the elbow {1}",
     # droid: {0}-{5} = 6 binned continuous dims, {6} = discrete close|open|hold
     "droid": "move the gripper {0}, {1} and {2}, rotate {3}, {4} and {5}, then {6} the gripper",
 }
@@ -95,7 +114,8 @@ class SimSpec:
         self.proprio_std = np.array(s["proprio_std"], dtype=np.float64)
         lo = (np.array(s["action_clip_lo"]) - self.action_mean) / self.action_std
         hi = (np.array(s["action_clip_hi"]) - self.action_mean) / self.action_std
-        self.z_clip = float(np.max(np.abs(np.concatenate([lo, hi]))))
+        self.z_clips = np.maximum(np.abs(lo), np.abs(hi))
+        self.z_clip = float(self.z_clips.max())
         with open(os.path.join(bins_dir or LANG_BINS_DIR, f"{env_name}_v1.yaml")) as f:
             self.lang_dims = yaml.safe_load(f)["dims"]
 
@@ -114,7 +134,10 @@ class SimSpec:
         return np.asarray(u, dtype=np.float64)
 
     def plan_max_norms(self):
-        """(max_norms, max_norm_dims) for CEMPlanner: clip every u dim to +-z_clip (spec p1/p99)."""
+        """(max_norms, max_norm_dims) for CEMPlanner: clip every u dim to +-z_clip (spec p1/p99); cube, whose
+        dims have very different ranges, clips each dim to its own bound."""
+        if self.name in PER_DIM_CLIP:
+            return self.z_clips.tolist(), [[d] for d in range(self.plan_dim)]
         return [self.z_clip], [list(range(self.plan_dim))]
 
     def render(self, proprio_raw, action_z, prefix=True):

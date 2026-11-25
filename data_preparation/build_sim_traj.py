@@ -1,8 +1,8 @@
-"""Simulation datasets (metaworld, point_maze, pusht, wall, rope, granular) -> episode-record JSONL.
+"""Simulation datasets (metaworld, point_maze, pusht, wall, rope, granular, cube, reacher) -> episode-record JSONL.
 
 One JSONL line per episode: every frame of the episode (dense, stride 1) plus the action text for every
-window start u (u -> u + window). window = 5 simulator steps (summed per-step actions) for the first four
-environments and 1 push for rope/granular. Six text fields are written per transition:
+window start u (u -> u + window). window = 5 simulator steps (summed per-step actions), or 1 push for
+rope/granular. Six text fields are written per transition:
 
   actions_semantic              proprio clause + numerical action clause (net/std)
   actions_semantic_no_proprio   numerical action clause only
@@ -11,8 +11,9 @@ environments and 1 push for rope/granular. Six text fields are written per trans
 
 Frames (root-relative, see app/lala_world/data/frames.py): wall, point_maze, rope and granular are decoded
 from the tensors into <env>/frames/<traj>/<t>.jpg; pusht refers to the source mp4
-("sim_raw/.../episode_XXX.mp4#<t>") and metaworld to one mp4 per episode written out of the parquet video
-column ("metaworld/videos/<traj>.mp4#<t>").
+("sim_raw/.../episode_XXX.mp4#<t>"), metaworld to one mp4 per episode written out of the parquet video
+column ("metaworld/videos/<traj>.mp4#<t>"), and cube / reacher to JPEGs packed into tars
+("<env>/frames/frames-NNN.tar#<offset>+<size>").
 
   python data_preparation/build_sim_traj.py --env wall --root data --stats-only   # specs/ + lang_bins/ (already shipped)
   python data_preparation/build_sim_traj.py --env wall --root data --workers 24   # jsonl/traj/wall.jsonl (+ wall/frames/)
@@ -25,6 +26,7 @@ import json
 import os
 import pickle
 import sys
+import tarfile
 from bisect import bisect_right
 
 import numpy as np
@@ -64,6 +66,7 @@ def check_frames(video, n, name):
 INTENSITY = {
     "move": ["slightly {d}", "{d}", "far {d}"],
     "force": ["gently {d}", "{d}", "hard {d}"],
+    "turn": ["slightly {d}", "{d}", "sharply {d}"],
     "grip": ["{d} the grip a little", "{d} the grip", "{d} the grip a lot"],
 }
 
@@ -417,7 +420,149 @@ class Granular(Deformable):
         )
 
 
-ENVS = {c.name: c for c in [Metaworld(), PointMaze(), Wall(), PushT(), Rope(), Granular()]}
+class H5Env(TensorEnv):
+    """Stable-WorldModel HDF5 (LeWM release): one dataset per column over all steps + ep_offset / ep_len.
+    Row t of an episode holds frame t and the action applied at t (NaN in the last row). The frames are
+    re-encoded into <env>/frames/frames-NNN.tar, one tar of JPEGs per work unit."""
+
+    chunk = 100
+
+    @property
+    def path(self):
+        return os.path.join(raw_dir(), "lewm", self.h5_name)
+
+    @functools.lru_cache(maxsize=1)
+    def _data(self):
+        import h5py
+
+        with h5py.File(self.path, "r") as f:
+            off, n = f["ep_offset"][:].astype(np.int64), f["ep_len"][:].astype(np.int64)
+            ac = f["action"][:].astype(np.float64)
+            pr = np.concatenate([f[k][:].astype(np.float64) for k in self.proprio_cols], axis=1)
+        nan = ~np.isfinite(ac).all(axis=1)
+        if nan.sum() != len(n) or not nan[off + n - 1].all():
+            raise RuntimeError(f"{self.path}: expected one NaN action per episode, in its last row")
+        return off, n, ac, pr
+
+    def _n(self):
+        return len(self._data()[0])
+
+    def tar_frames(self, unit, mode):
+        """-> {episode: frame refs}. mode "write" encodes the unit's frames into its tar, "check" (--skip-frames)
+        requires the tar; mode None (stats) returns no refs."""
+        off, n = self._data()[:2]
+        if mode is None:
+            return {i: [] for i in unit}
+        rel = f"{self.name}/frames/frames-{unit[0] // self.chunk:03d}.tar"
+        dst = os.path.join(data_root(ROOT), rel)
+        if mode == "write":
+            import h5py
+            import hdf5plugin  # noqa: F401  (Blosc filter of the pixels dataset)
+
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with h5py.File(self.path, "r", rdcc_nbytes=64 << 20) as f, tarfile.open(dst + ".tmp", "w") as tf:
+                for i in unit:
+                    for t, img in enumerate(f["pixels"][off[i] : off[i] + n[i]]):
+                        buf = io.BytesIO()
+                        Image.fromarray(img).save(buf, "JPEG", quality=95)
+                        info = tarfile.TarInfo(f"ep{i:05d}/{t:06d}.jpg")
+                        info.size = buf.tell()
+                        buf.seek(0)
+                        tf.addfile(info, buf)
+            os.replace(dst + ".tmp", dst)
+        elif not os.path.exists(dst):
+            raise RuntimeError(f"--skip-frames but missing {dst}")
+        with tarfile.open(dst, "r:") as tf:
+            members = {m.name: f"{rel}#{m.offset_data}+{m.size}" for m in tf}
+        refs = {}
+        for i in unit:
+            names = [f"ep{i:05d}/{t:06d}.jpg" for t in range(n[i])]
+            missing = [x for x in names if x not in members]
+            if missing:
+                raise RuntimeError(f"{dst}: missing {missing[0]} (+{len(missing) - 1} more)")
+            refs[i] = [members[x] for x in names]
+        return refs
+
+    def iter_trajs(self, unit, mode):
+        off, n, ac, pr = self._data()
+        refs = self.tar_frames(unit, mode)
+        for i in unit:
+            s = slice(off[i], off[i] + n[i])
+            yield f"ep{i:05d}", ac[s], pr[s], int(n[i]), refs[i]
+
+
+class Cube(H5Env):
+    name = "cube"
+    h5_name = "cube_single_expert.h5"
+    action_keys = ["dx", "dy", "dz", "dyaw", "dgrip"]
+    proprio_cols = ["proprio_effector_pos", "proprio_gripper_opening"]
+    proprio_keys = ["x", "y", "z", "grip"]
+    units_note = {
+        "action": "5-step sum of the per-step relative end-effector commands (raw range [-1, 1]: 1 = 5 cm in x, y, z, "
+        "0.3 rad of yaw, the full gripper stroke); dgrip > 0 = close",
+        "proprio": "end-effector xyz (m) + gripper joint position / 0.8 (0 = open)",
+    }
+    axis_note = (
+        "front camera facing the robot: +x = forward (away from the robot, towards the camera: down in the image), "
+        "+y = right in the image, +z = up; +yaw = counterclockwise seen from above"
+    )
+    lang_dims = [
+        ("dx", "move", "forward", "backward"),
+        ("dy", "move", "right", "left"),
+        ("dz", "move", "up", "down"),
+        ("dyaw", "turn", "counterclockwise", "clockwise"),
+        ("dgrip", "grip", "tighten", "loosen"),
+    ]
+    lang_template = "move the gripper {0}, {1}, {2}, turn it {3} and {4}"
+
+    def render_proprio(self, pz):
+        return (
+            f"the robot gripper is {_w(pz[0], 'ahead of', 'behind')} center, "
+            f"{_w(pz[1], 'right of', 'left of')} center, {_w(pz[2], 'above', 'below')} center, "
+            f"grip {abs(pz[3]):.2f} more {'closed' if pz[3] >= 0 else 'open'} than usual"
+        )
+
+    def render_action(self, av):
+        return (
+            f"move the gripper {_w(av[0], 'forward', 'backward')}, {_w(av[1], 'right', 'left')}, "
+            f"{_w(av[2], 'up', 'down')}, turn it {_w(av[3], 'counterclockwise', 'clockwise')} and "
+            f"{'tighten' if av[4] >= 0 else 'loosen'} the grip by {abs(av[4]):.2f}"
+        )
+
+
+class Reacher(H5Env):
+    name = "reacher"
+    h5_name = "reacher.h5"
+    action_keys = ["shoulder", "elbow"]
+    proprio_cols = ["finger_pos", "qvel"]
+    proprio_keys = ["x", "y", "v_shoulder", "v_elbow"]
+    units_note = {
+        "action": "5-step sum of the per-step joint torque commands (raw range [-1, 1]; 1 step = 2 control steps of "
+        "0.02 s); elbow = the joint dm_control names wrist",
+        "proprio": "fingertip x, y (m) + joint velocities (rad/s)",
+    }
+    axis_note = "top-down image: +x = right, +y = up; torque > 0 = counterclockwise"
+    lang_dims = [
+        ("shoulder", "force", "counterclockwise", "clockwise"),
+        ("elbow", "force", "counterclockwise", "clockwise"),
+    ]
+    lang_template = "turn the shoulder {0} and the elbow {1}"
+
+    def render_proprio(self, pz):
+        return (
+            f"the fingertip is {_w(pz[0], 'right of', 'left of')} center, {_w(pz[1], 'above', 'below')} center, "
+            f"the shoulder turning {_w(pz[2], 'counterclockwise', 'clockwise')} and "
+            f"the elbow {_w(pz[3], 'counterclockwise', 'clockwise')}"
+        )
+
+    def render_action(self, av):
+        return (
+            f"turn the shoulder with torque {_w(av[0], 'counterclockwise', 'clockwise')} and "
+            f"the elbow with torque {_w(av[1], 'counterclockwise', 'clockwise')}"
+        )
+
+
+ENVS = {c.name: c for c in [Metaworld(), PointMaze(), Wall(), PushT(), Rope(), Granular(), Cube(), Reacher()]}
 
 
 def net_windows(actions, proprio, n_frames, window):

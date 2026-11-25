@@ -2,11 +2,11 @@
 # One-shot download + preprocessing. Everything lands under --root (default $LALA_DATA_ROOT or ./data).
 #   bash data_preparation/prepare_data.sh world   [--root data] [--workers 24]   # sim + droid + openvid + edit
 #   bash data_preparation/prepare_data.sh policy  [--root data] [--workers 24]   # libero + robocasa + robocasa_mg
-#   bash data_preparation/prepare_data.sh sim|droid|openvid|edit|eval|libero|robocasa|robocasa_mg|all
+#   bash data_preparation/prepare_data.sh sim|swm|droid|openvid|edit|eval|libero|robocasa|robocasa_mg|all
 set -euo pipefail
 cd "$(dirname "$0")/.."
 D=data_preparation
-TARGET=${1:?target: world | policy | all | sim | droid | openvid | edit | eval | libero | robocasa | robocasa_mg}; shift
+TARGET=${1:?target: world | policy | all | sim | swm | droid | openvid | edit | eval | libero | robocasa | robocasa_mg}; shift
 ROOT=${LALA_DATA_ROOT:-data}; WORKERS=24
 while [ $# -gt 0 ]; do case "$1" in --root) ROOT=$2; shift 2;; --workers) WORKERS=$2; shift 2;; *) echo "unknown arg $1"; exit 2;; esac; done
 mkdir -p "$ROOT"; ROOT=$(cd "$ROOT" && pwd); export LALA_DATA_ROOT=$ROOT
@@ -15,6 +15,13 @@ echo "== data root: $ROOT"
 sim() {
   python $D/download_sim.py
   for env in wall point_maze pusht metaworld rope granular; do
+    [ -f "$ROOT/jsonl/traj/$env.jsonl" ] && { echo "skip $env (exists)"; continue; }
+    python $D/build_sim_traj.py --env $env --workers "$WORKERS"
+  done
+}
+swm() {
+  python $D/download_sim.py --env cube reacher
+  for env in cube reacher; do
     [ -f "$ROOT/jsonl/traj/$env.jsonl" ] && { echo "skip $env (exists)"; continue; }
     python $D/build_sim_traj.py --env $env --workers "$WORKERS"
   done
@@ -59,7 +66,7 @@ case "$TARGET" in
   world)  sim; droid; openvid; edit; eval ;;
   policy) libero; robocasa; robocasa_mg ;;
   all)    sim; droid; openvid; edit; eval; libero; robocasa; robocasa_mg ;;
-  sim|droid|openvid|edit|eval|libero|robocasa|robocasa_mg) "$TARGET" ;;
+  sim|swm|droid|openvid|edit|eval|libero|robocasa|robocasa_mg) "$TARGET" ;;
   *) echo "unknown target $TARGET"; exit 2 ;;
 esac
 echo "== done: $TARGET"

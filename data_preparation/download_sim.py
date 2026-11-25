@@ -1,7 +1,9 @@
 """Download the simulation datasets into <root>/sim_raw/: Push-T, PointMaze, Wall and Meta-World from
-facebook/jepa-wms (Hugging Face), Rope and Granular from the DINO-WM OSF release.
+facebook/jepa-wms (Hugging Face), Rope and Granular from the DINO-WM OSF release, OGBench-Cube and Reacher
+from the LeWM release (Hugging Face; only with --env).
 
   python data_preparation/download_sim.py --root data [--env wall point_maze pusht metaworld rope granular]
+  python data_preparation/download_sim.py --root data --env cube reacher
 """
 import argparse
 import os
@@ -25,12 +27,32 @@ HF = {  # env -> (allow pattern, directory created under sim_raw/)
 OSF = "https://osf.io/download/{id}/?view_only=a56a296ce3b24cceaf408383a175ce28"
 OSF_DEFORMABLE = [("w9qry", "deformable.zip"), ("vfj7m", "deformable.z01"), ("sdzyx", "deformable.z02"), ("xs426", "deformable.z03")]
 ENVS = ("wall", "point_maze", "pusht", "metaworld", "rope", "granular")
+LEWM = {  # env -> (dataset repo, archive holding one HDF5 file, file created under sim_raw/lewm/)
+    "cube": ("quentinll/lewm-cube", "cube_single_expert.tar.zst", "cube_single_expert.h5"),
+    "reacher": ("quentinll/lewm-reacher", "reacher.tar.zst", "reacher.h5"),
+}
+
+
+def extract_tar_zst(src, dst):
+    import tarfile
+
+    import zstandard
+
+    with open(src, "rb") as f, zstandard.ZstdDecompressor().stream_reader(f) as z:
+        with tarfile.open(fileobj=z, mode="r|", bufsize=16 << 20) as tf:
+            for m in tf:
+                if m.isfile() and os.path.basename(m.name) == os.path.basename(dst):
+                    with tf.extractfile(m) as r, open(dst + ".tmp", "wb") as w:
+                        shutil.copyfileobj(r, w, 16 << 20)
+                    os.replace(dst + ".tmp", dst)
+                    return
+    raise RuntimeError(f"{os.path.basename(dst)} not in {src}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     add_root_arg(ap)
-    ap.add_argument("--env", nargs="+", default=list(ENVS), choices=ENVS)
+    ap.add_argument("--env", nargs="+", default=list(ENVS), choices=ENVS + tuple(LEWM))
     ap.add_argument("--keep-archives", action="store_true")
     args = ap.parse_args()
     raw = os.path.join(data_root(args.root), "sim_raw")
@@ -72,9 +94,25 @@ def main():
         if not args.keep_archives:
             shutil.rmtree(dl, ignore_errors=True)
 
+    for e in sorted(want & set(LEWM)):
+        repo, archive, name = LEWM[e]
+        dst = os.path.join(raw, "lewm", name)
+        if os.path.exists(dst):
+            continue
+        from huggingface_hub import hf_hub_download
+
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        src = hf_hub_download(repo, archive, repo_type="dataset", local_dir=os.path.join(raw, "_hf"))
+        print(f"extract {archive} -> {dst}", flush=True)
+        extract_tar_zst(src, dst)
+        if not args.keep_archives:
+            os.remove(src)
+    if want & set(LEWM) and not args.keep_archives:
+        shutil.rmtree(os.path.join(raw, "_hf"), ignore_errors=True)
+
     for e in sorted(want):
-        d = HF[e][1] if e in HF else f"deformable/{e}"
-        print(f"{e:11s} {'ok' if os.path.isdir(os.path.join(raw, d)) else 'MISSING'}  {raw}/{d}")
+        d = HF[e][1] if e in HF else f"lewm/{LEWM[e][2]}" if e in LEWM else f"deformable/{e}"
+        print(f"{e:11s} {'ok' if os.path.exists(os.path.join(raw, d)) else 'MISSING'}  {raw}/{d}")
 
 
 if __name__ == "__main__":

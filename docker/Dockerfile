@@ -10,4 +10,5 @@ WORKDIR /workspace/LaLa-World
 COPY . .
 RUN python -m pip install --upgrade pip setuptools wheel \
     && echo "numpy==1.26.4" > /tmp/constraints.txt \
-    && python -m pip install -c /tmp/constraints.txt -e ".[sim,data,decoder,dev]"
+    && python -m pip install -c /tmp/constraints.txt -e ".[sim,data,decoder,dev]" \
+    && python -m pip install --no-deps "stable-worldmodel @ git+https://github.com/galilai-group/stable-worldmodel.git@21446f1ede6d5284e981bd7b47f432b994e6d812"

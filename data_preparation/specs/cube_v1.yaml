@@ -1,0 +1,79 @@
+spec_version: 3
+dataset: cube
+domain_prefix: '[cube] '
+source_jsonl: jsonl/traj/cube.jsonl
+record_layout: traj (one line per episode; n_records = number of stride-1 transitions)
+n_records: 1960000
+n_episodes: 10000
+purpose: shared normalization space for text rendering and planning (action chunk = 5-step net action, all stride-1
+  window starts)
+text_normalized: true
+net_window: 5
+action_dim: 5
+action_dims:
+- dx
+- dy
+- dz
+- dyaw
+- dgrip
+units:
+  action: '5-step sum of the per-step relative end-effector commands (raw range [-1, 1]: 1 = 5 cm in x, y, z, 0.3
+    rad of yaw, the full gripper stroke); dgrip > 0 = close'
+  proprio: end-effector xyz (m) + gripper joint position / 0.8 (0 = open)
+action_mean:
+- 0.056838
+- -0.016522
+- 0.030729
+- 0.00219
+- 0.802935
+action_std:
+- 1.248746
+- 1.739431
+- 3.07236
+- 1.763763
+- 1.183308
+action_clip_lo:
+- -3.387622
+- -5.0
+- -4.97444
+- -5.0
+- -1.143913
+action_clip_hi:
+- 3.882964
+- 5.0
+- 5.0
+- 5.0
+- 2.616683
+proprio_dim: 4
+proprio_dims:
+- x
+- y
+- z
+- grip
+proprio_mean:
+- 0.423505
+- 0.001079
+- 0.129125
+- 0.290591
+proprio_std:
+- 0.069645
+- 0.160416
+- 0.084878
+- 0.251791
+planning:
+  sample_space: z-score (action_mean/std) Gaussian samples, clipped in z space
+  clip: z-space clip bounds = (action_clip_lo/hi - mean)/std (p1/p99)
+  render_value: semantic/lang value = z + mean/std (= net/std, mean not subtracted); sign picks the direction word
+render:
+  fields:
+    actions_semantic: proprio clause (z-score) + '; ' + numerical action clause (net/std)
+    actions_semantic_no_proprio: numerical action clause only
+    actions_lang6: proprio clause + '; ' + lang6 action clause
+    actions_lang6_no_proprio: lang6 action clause only
+    actions_lang4: proprio clause + '; ' + lang4 action clause
+    actions_lang4_no_proprio: lang4 action clause only
+  numerical: none (no key=value z-score rendering in this build)
+  axis_grounding: 'front camera facing the robot: +x = forward (away from the robot, towards the camera: down in
+    the image), +y = right in the image, +z = up; +yaw = counterclockwise seen from above'
+  note: the [cube] prefix is added by the training loader when domain_prefix is on. action_raw keeps the raw-unit
+    net action and proprio

@@ -73,7 +73,9 @@ bash scripts/download_models.sh     # hf-models/: Qwen3.5-0.8B, DINOv2 ViT-S/14,
 ```
 
 **Simulators for planning evaluation.** Wall, PointMaze, Push-T and Meta-World come with the `sim` extra
-(`export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa` for Meta-World). Rope and Granular need PyFleX, built below from
+(`export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa` for Meta-World); OGBench-Cube and Reacher run in the
+[Stable-WorldModel](https://github.com/galilai-group/stable-worldmodel) environments that `install_deps.sh` and the
+Dockerfile add (`MUJOCO_GL=egl PYOPENGL_PLATFORM=egl`). Rope and Granular need PyFleX, built below from
 the copy [DINO-WM](https://github.com/gaoyuezhou/dino_wm) uses (needs a CUDA toolkit and NVIDIA EGL,
 `NVIDIA_DRIVER_CAPABILITIES=all` in a container); RoboCasa planning uses the RoboCasa venv below.
 
@@ -104,6 +106,7 @@ bash data_preparation/prepare_data.sh openvid  --root data   # OpenVid-1M frame 
 bash data_preparation/prepare_data.sh edit     --root data   # OmniEdit (25% shards) + ShareGPT-4o-Image
 bash data_preparation/prepare_data.sh eval     --root data   # planning-only data: RoboCasa demos, Franka trajectories (5 GB)
 bash data_preparation/prepare_data.sh world    --root data   # all of the above
+bash data_preparation/prepare_data.sh swm      --root data   # OGBench-Cube, Reacher (LeWM release, 70 GB)
 ```
 
 Outputs: `data/jsonl/traj/<dataset>.jsonl` (one line per episode; a frame is a JPEG under `data/<dataset>/frames/`
@@ -127,6 +130,9 @@ python -m app.main --fname configs/lala_world/base.yaml --devices cuda:0 cuda:1 
 | `dinov3_l.yaml` | DINOv3-L/16 | Qwen3.5-0.8B, 24 layers |
 | `siglip2_so400m.yaml` | SigLIP2-So400M/14 | Qwen3.5-0.8B, 24 layers |
 
+`base_cube_reacher.yaml` and `dinov3_l_cube_reacher.yaml` add OGBench-Cube and Reacher to the first two, with up to
+2 context frames and half of Push-T.
+
 One process per GPU, 20 epochs x 1M samples at global batch 512 (`batch_size x #GPUs x grad_accum_steps`), about
 2 days on 8 x H100.
 
@@ -138,12 +144,14 @@ python -m evals.lala_world.probe_onestep --ckpt $CK --env wall pusht --val-only 
 python -m evals.lala_world.run_planning --ckpt $CK --env wall --episodes 96                             # wall | point_maze | pusht
 python -m evals.lala_world.run_planning --ckpt $CK --env metaworld --mw-task reach --goal-H 20 --horizon 6 --iterations 15 --num-act-stepped 3 --episodes 48
 python -m evals.lala_world.run_planning --ckpt $CK --env rope --goal-H 5 --horizon 5 --iterations 30 --num-elites 30 --num-act-stepped 1 --episodes 24   # rope | granular (PyFleX)
+python -m evals.lala_world.run_planning --ckpt $CK --env cube --goal-H 10 --horizon 5 --num-elites 30 --num-act-stepped 5 --episodes 100                  # cube | reacher (Stable-WorldModel)
 python -m evals.lala_world.run_planning_droid_franka --ckpt $CK --horizon 3 --ctxt-window 2 --episodes 64   # offline action score on DROID
 bash evals/lala_world/driver_robocasa.sh $CK reach 0 plan 32                                            # zero-shot RoboCasa reach | place (RoboCasa venv)
 ```
 
-MPC with CEM in latent space on Wall, PointMaze, Push-T, Meta-World (reach, reach-wall), Rope and Granular, an
-offline action score on DROID, and zero-shot reach / place in RoboCasa; results go to `logs/planning/<env>/<tag>/result.json`.
+MPC with CEM in latent space on Wall, PointMaze, Push-T, Meta-World (reach, reach-wall), Rope, Granular, OGBench-Cube
+and Reacher, an offline action score on DROID, and zero-shot reach / place in RoboCasa; results go to
+`logs/planning/<env>/<tag>/result.json`.
 Per-benchmark settings, sharding over GPUs and decoding the imagined futures:
 [`evals/lala_world/README.md`](evals/lala_world/README.md).
 
@@ -255,6 +263,9 @@ tests/              unit tests (pytest tests)
 - [facebookresearch/jepa-wms](https://github.com/facebookresearch/jepa-wms): this repository is built on it (training
   scaffold, simulators, planner, evaluation data).
 - [gaoyuezhou/dino_wm](https://github.com/gaoyuezhou/dino_wm): the Wall, PointMaze, Push-T and deformable environments.
+- [galilai-group/stable-worldmodel](https://github.com/galilai-group/stable-worldmodel) and
+  [lucas-maes/le-wm](https://github.com/lucas-maes/le-wm): the OGBench-Cube and Reacher environments, data and
+  evaluation protocol.
 - [nanovisionx/RAEv2](https://github.com/nanovisionx/RAEv2): the generative world-model baseline and the decoder recipe.
 - [NVIDIA/Isaac-GR00T](https://github.com/NVIDIA/Isaac-GR00T): the flow-matching action head of LaLa-Policy.
 - [nvidia/LIBERO-Cosmos-Policy](https://huggingface.co/datasets/nvidia/LIBERO-Cosmos-Policy) and

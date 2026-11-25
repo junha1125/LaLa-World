@@ -1,8 +1,10 @@
-"""MPC (CEM) planning with LaLa-World on the simulation benchmarks: wall, point_maze, pusht, metaworld, rope, granular.
+"""MPC (CEM) planning with LaLa-World on the simulation benchmarks: wall, point_maze, pusht, metaworld, rope, granular,
+cube, reacher.
 
   python -m evals.lala_world.run_planning --ckpt <ckpt> --env wall --episodes 96
 Candidate action chunks are rendered to the training text format, rolled out in latent space and scored by the
 L2 distance to the encoded goal. Results: <out>/<env>/<tag>/result.json (+ init|goal|final strips and GIFs).
+--policy hold | random runs the floors without a world model.
 """
 
 import argparse
@@ -71,13 +73,33 @@ ENV_CONF = {
         "success_cd": 0.414,
         "env": {"with_target": False, "with_velocity": False, "freeze_rand_vec": False},
     },
+    # cube / reacher (Stable-WorldModel): init = a state of a held-out episode, goal = the state 25 steps later
+    "cube": {
+        "task": "swm-cube",
+        "goal_source": "random_state",
+        "exec_scale": 1.0,
+        "env": {"with_target": False, "with_velocity": False, "freeze_rand_vec": False},
+    },
+    "reacher": {
+        "task": "swm-reacher",
+        "goal_source": "random_state",
+        "exec_scale": 1.0,
+        "env": {"with_target": False, "with_velocity": False, "freeze_rand_vec": False},
+    },
 }
 FRAMESKIP = 5
 DEFORM_ENVS = ("rope", "granular")
+SWM_ENVS = ("cube", "reacher")
+ANY_STEP_ENVS = ("metaworld",) + SWM_ENVS  # success = the env's success flag at any step
 MW_EXPERT_MAX_STEPS = 200
 PUSHT_VAL = f"{SIM_RAW}/pusht_noise/val"
 DEFORM_RAW = f"{SIM_RAW}/deformable"
-SHIPPED_TARGETS = {"rope": "rope_seed1_ep24.npz", "granular": "granular_seed1_ep12.npz"}
+SHIPPED_TARGETS = {
+    "rope": "rope_seed1_ep24.npz",
+    "granular": "granular_seed1_ep12.npz",
+    "cube": "cube_seed1_ep100.npz",
+    "reacher": "reacher_seed1_ep100.npz",
+}
 
 
 def verify_render(spec, no_proprio, text_source, n=200):
@@ -143,6 +165,11 @@ def build_env(env_name, goal_H, num_samples, success_cd=None):
 
         cfg.task_specification.max_episode_steps = cfg.frameskip * goal_H
         return deform_make_env(cfg), cfg
+    if env_name in SWM_ENVS:
+        from evals.lala_world.swm_env import make_env as swm_make_env
+
+        cfg.task_specification.max_episode_steps = cfg.frameskip * goal_H
+        return swm_make_env(cfg), cfg
     env = make_env(cfg)
     if env_name == "metaworld":
         env.unwrapped.seeded_rand_vec = True
@@ -216,7 +243,7 @@ def episode_seed(seed, ep):
 
 
 def default_targets(args):
-    """rope / granular: the shipped fixed problem set when it covers the run, else a per-run file."""
+    """The shipped fixed problem set when it covers the run, else a per-run file."""
     shipped = os.path.join(TARGETS_DIR, SHIPPED_TARGETS[args.env])
     if args.seed == 1 and os.path.exists(shipped):
         n = len(np.load(shipped, allow_pickle=False)["init"])
@@ -243,13 +270,14 @@ def load_or_make_targets(args, env):
         return {i: {"init": z["init"][i], "goal": z["goal"][i], "params": params[i]} for i in range(n_need)}
     if args.ep_offset:
         raise ValueError("--ep-offset needs an existing --targets file (generate it once with --targets-only)")
-    val = load_deform_val(args.env)
+    val = load_deform_val(args.env) if args.env in DEFORM_ENVS else None
     inits, goals, params = [], [], []
     for ep in range(args.episodes):
         ep_seed = episode_seed(args.seed, ep)
         rng = np.random.default_rng(ep_seed)
-        _, goal_s = env.sample_random_init_goal_states(ep_seed)
-        init_s = val[int(rng.integers(len(val))), int(rng.integers(val.shape[1] - 1))]
+        init_s, goal_s = env.sample_random_init_goal_states(ep_seed)
+        if val is not None:
+            init_s = val[int(rng.integers(len(val))), int(rng.integers(val.shape[1] - 1))]
         inits.append(np.asarray(init_s, dtype=np.float32))
         goals.append(np.asarray(goal_s, dtype=np.float32))
         params.append(getattr(env, "last_goal_params", None))
@@ -302,6 +330,8 @@ def set_episode(env_name, env, ep_seed, goal_H, rng, target=None):
                 extra["goal_params"] = getattr(env, "last_goal_params", None)
         goal_obs, ginfo = env.prepare(ep_seed, goal_s)
         init_obs, iinfo = env.prepare(ep_seed, init_s)
+        if env_name in SWM_ENVS:
+            env.set_goal(goal_s)
         if env_name in DEFORM_ENVS:
             err = float(np.abs(np.asarray(iinfo["state"], dtype=np.float64)[:, :3] - np.asarray(init_s)[:, :3]).mean())
             if err > 0.05:
@@ -431,29 +461,63 @@ def run_episode(args, env, wm, planner, ep, ep_seed, out_dir, target=None):
         ims[0].save(
             os.path.join(out_dir, f"ep{ep:03d}.gif"), save_all=True, append_images=ims[1:], duration=100, loop=0
         )
-    success = flag_success if args.env == "metaworld" else bool(res["success"])  # metaworld: success at any step
-    row = {
-        "ep": ep,
-        "seed": ep_seed,
-        "success": success,
-        "end_dist": float(res["state_dist"]),
-        "init_dist": float(init_res["state_dist"]),
-        "plan_loss": plan_losses[-1],
-        "plan_time_s": round(time.time() - t0, 1),
-        "texts": texts,
-    }
-    if args.env == "metaworld":
-        row["success_dist"] = bool(res["success"])
+    row = episode_row(args, ep, ep_seed, flag_success, res, init_res)
+    row.update({"plan_loss": plan_losses[-1], "plan_time_s": round(time.time() - t0, 1), "texts": texts})
     if args.env in DEFORM_ENVS:
         row.update({"pushes_executed": executed, "pushes_moved": pushes_moved, "pushes_inbox": pushes_inbox})
     row.update(extra)
     return row
 
 
+def episode_row(args, ep, ep_seed, flag_success, res, init_res):
+    row = {
+        "ep": ep,
+        "seed": ep_seed,
+        "success": flag_success if args.env in ANY_STEP_ENVS else bool(res["success"]),
+        "end_dist": float(res["state_dist"]),
+        "init_dist": float(init_res["state_dist"]),
+        "init_success": bool(init_res["success"]),
+    }
+    if args.env in ANY_STEP_ENVS:
+        row["success_dist"] = bool(res["success"])
+    return row
+
+
+def run_floor_episode(args, env, spec, ep, ep_seed, target=None):
+    """No world model: hold = zero net action, random = the clipped Gaussian chunks CEM starts from."""
+    rng = np.random.default_rng(ep_seed)
+    env.reset(seed=ep_seed)
+    _, info, _, state_g, extra = set_episode(args.env, env, ep_seed, args.goal_H, rng, target)
+    init_res = env.eval_state(state_g, np.asarray(info["state"], dtype=np.float64))
+    fs = ENV_CONF[args.env].get("frameskip", FRAMESKIP)
+    cur_info, done, flag_success, executed = info, False, False, 0
+    while executed < args.goal_H and not done:
+        if args.policy == "hold":
+            net = np.zeros(len(spec.action_dims))
+        else:
+            u = rng.standard_normal(spec.plan_dim)
+            for m, dims in zip(*spec.plan_max_norms()):
+                u[dims] = np.clip(u[dims], -m, m)
+            net = spec.denorm_action(spec.plan_to_z(u)) * ENV_CONF[args.env]["exec_scale"]
+        obses, rewards, dones, infos = env.step_multiple(torch.tensor(np.repeat((net / fs)[None], fs, 0)).float())
+        flag_success = flag_success or any(float(i.get("success", 0.0) or 0.0) >= 1 for i in infos)
+        cur_info, done, executed = infos[-1], bool(dones[-1]), executed + 1
+    res = env.eval_state(state_g, np.asarray(cur_info["state"], dtype=np.float64))
+    row = episode_row(args, ep, ep_seed, flag_success, res, init_res)
+    row.update({"plan_loss": float("nan"), "plan_time_s": 0.0, **extra})
+    return row
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--ckpt", required=True)
+    p.add_argument("--ckpt")
     p.add_argument("--env", required=True, choices=list(ENV_CONF))
+    p.add_argument(
+        "--policy",
+        default="plan",
+        choices=["plan", "hold", "random"],
+        help="floors without a world model: hold = zero net action, random = the clipped Gaussian chunks CEM starts from",
+    )
     p.add_argument("--episodes", type=int, default=24)
     p.add_argument("--goal-H", type=int, default=6, help="episode length in action chunks")
     p.add_argument("--horizon", type=int, default=6, help="planning horizon H")
@@ -523,7 +587,7 @@ def main():
     p.add_argument(
         "--targets",
         default=None,
-        help="rope / granular fixed (init, goal) problem set (.npz); default: the shipped seed-1 set",
+        help="rope / granular / cube / reacher fixed (init, goal) problem set (.npz); default: the shipped seed-1 set",
     )
     p.add_argument("--targets-only", action="store_true")
     p.add_argument("--ep-offset", type=int, default=0, help="first episode index (sharding over GPUs)")
@@ -533,51 +597,59 @@ def main():
 
     if args.env == "metaworld":
         ENV_CONF["metaworld"]["task"] = f"mw-{args.mw_task}"
-    if args.env not in DEFORM_ENVS and (
-        args.plan_space != "start_end" or args.targets or args.targets_only or args.deform_success_cd is not None
-    ):
-        p.error("--plan-space / --targets / --deform-success-cd apply to rope and granular only")
-    device = torch.device("cuda:0")
+    if args.env not in DEFORM_ENVS and (args.plan_space != "start_end" or args.deform_success_cd is not None):
+        p.error("--plan-space / --deform-success-cd apply to rope and granular only")
+    if args.env not in DEFORM_ENVS + SWM_ENVS and (args.targets or args.targets_only):
+        p.error("--targets applies to rope, granular, cube and reacher only")
+    plan = args.policy == "plan"
+    if plan and not args.ckpt and not args.targets_only:
+        p.error("--ckpt is required")
+    if not plan and args.env in DEFORM_ENVS:
+        p.error("--policy hold / random is not available for rope and granular")
     spec = load_spec(args.env)
     if args.env in DEFORM_ENVS:
         spec.set_plan_space(args.plan_space)
-        if args.targets is None:
-            args.targets = default_targets(args)
+    if args.env in DEFORM_ENVS + SWM_ENVS and args.targets is None:
+        args.targets = default_targets(args)
     if not spec.proprio_dims and args.proprio_mode != "none":
         args.proprio_mode = "none"
-    if args.verify_render == "on":
+    if args.verify_render == "on" and plan and not args.targets_only:
         verify_render(spec, args.proprio_mode == "none", args.text_source)
-    dyn = ProprioDynamics(args.env, mode=args.proprio_mode)
 
     env, cfg = build_env(args.env, args.goal_H, args.num_samples, args.deform_success_cd)
     targets = load_or_make_targets(args, env) if args.targets else None
     if args.targets_only:
         return
-    wm = build_backend(args, spec, dyn, device)
-    wm.pixel_decoder = load_decoder(args.decoder_ckpt, device) if args.decoder_ckpt else None
-    tag = run_tag(args, wm, f"-{args.mw_task}" if args.env == "metaworld" else "")
+    wm = planner = None
+    tag = (args.tag or args.policy) + (f"-ep{args.ep_offset}" if args.ep_offset else "")
+    if plan:
+        device = torch.device("cuda:0")
+        wm = build_backend(args, spec, ProprioDynamics(args.env, mode=args.proprio_mode), device)
+        wm.pixel_decoder = load_decoder(args.decoder_ckpt, device) if args.decoder_ckpt else None
+        tag = run_tag(args, wm, f"-{args.mw_task}" if args.env == "metaworld" else "")
+        max_norms, max_norm_dims = spec.plan_max_norms()
+        planner = CEMPlanner(
+            unroll=wm.unroll,
+            iterations=args.iterations,
+            num_samples=args.num_samples,
+            horizon=args.horizon,
+            action_dim=spec.plan_dim,
+            var_scale=args.var_scale,
+            num_elites=args.num_elites,
+            max_norms=max_norms,
+            max_norm_dims=max_norm_dims,
+            local_generator=torch.Generator(device="cuda").manual_seed(args.seed),
+            num_act_stepped=args.num_act_stepped,
+        )
     out_dir = os.path.join(args.out, args.env, tag)
     os.makedirs(out_dir, exist_ok=True)
-
-    max_norms, max_norm_dims = spec.plan_max_norms()
-    planner = CEMPlanner(
-        unroll=wm.unroll,
-        iterations=args.iterations,
-        num_samples=args.num_samples,
-        horizon=args.horizon,
-        action_dim=spec.plan_dim,
-        var_scale=args.var_scale,
-        num_elites=args.num_elites,
-        max_norms=max_norms,
-        max_norm_dims=max_norm_dims,
-        local_generator=torch.Generator(device="cuda").manual_seed(args.seed),
-        num_act_stepped=args.num_act_stepped,
-    )
     rows = []
     for ep in range(args.ep_offset, args.ep_offset + args.episodes):
-        row = run_episode(
-            args, env, wm, planner, ep, episode_seed(args.seed, ep), out_dir, targets[ep] if targets else None
-        )
+        ep_seed, target = episode_seed(args.seed, ep), targets[ep] if targets else None
+        if plan:
+            row = run_episode(args, env, wm, planner, ep, ep_seed, out_dir, target)
+        else:
+            row = run_floor_episode(args, env, spec, ep, ep_seed, target)
         rows.append(row)
         info = f" moved={row['pushes_moved']}/{row['pushes_executed']}" if args.env in DEFORM_ENVS else ""
         print(
@@ -585,11 +657,14 @@ def main():
             f"plan_loss={row['plan_loss']:.4f}{info} {row['plan_time_s']}s",
             flush=True,
         )
+    open_rows = [r for r in rows if not r["init_success"]]  # the goal condition does not already hold at the start
     summary = {
-        "ckpt": os.path.abspath(args.ckpt),
+        "ckpt": os.path.abspath(args.ckpt) if args.ckpt else None,
         "env": args.env,
         "episodes": args.episodes,
         "success_rate": float(np.mean([r["success"] for r in rows])),
+        "success_rate_open": float(np.mean([r["success"] for r in open_rows])) if open_rows else None,
+        "episodes_open": len(open_rows),
         "end_dist_mean": float(np.mean([r["end_dist"] for r in rows])),
         "init_dist_mean": float(np.mean([r["init_dist"] for r in rows])),
         "args": dict(vars(args)),
@@ -603,10 +678,12 @@ def main():
     }
     with open(os.path.join(out_dir, "result.json"), "w") as f:
         json.dump(summary, f, indent=1)
+    n_open = sum(r["success"] for r in open_rows)
     print(
         f"\n== {tag} on {args.env}: success {summary['success_rate']:.2%} "
         f"({sum(r['success'] for r in rows)}/{len(rows)}), "
-        f"end_dist {summary['end_dist_mean']:.2f} (init {summary['init_dist_mean']:.2f}) -> {out_dir}/result.json"
+        + (f"not at the goal initially {n_open}/{len(open_rows)}, " if len(open_rows) < len(rows) else "")
+        + f"end_dist {summary['end_dist_mean']:.2f} (init {summary['init_dist_mean']:.2f}) -> {out_dir}/result.json"
     )
 
 

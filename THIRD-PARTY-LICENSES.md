@@ -17,11 +17,12 @@ third-party components; their copyright notices and licenses are kept as listed 
 | xArm description and meshes | UFACTORY Inc. | BSD 3-Clause | `evals/simu_env_planning/envs/deformable_env/assets/xarm/` (see its `LICENSE`) |
 
 Apache 2.0 components are modified; a copy of the license is at http://www.apache.org/licenses/LICENSE-2.0.
-Simulators installed as dependencies (robosuite, robocasa, Meta-World, LIBERO, MuJoCo) are not included in this
-repository and keep their own licenses.
+Simulators installed as dependencies (robosuite, robocasa, Meta-World, LIBERO, MuJoCo, Stable-WorldModel, OGBench,
+dm_control) are not included in this repository and keep their own licenses.
 
 Pretrained models and datasets used by the code (DINOv2, DINOv3, SigLIP2, Qwen3.5, DROID, OpenVid-1M, OmniEdit,
-ShareGPT-4o-Image, the LIBERO and RoboCasa Cosmos Policy data) are governed by their own licenses.
+ShareGPT-4o-Image, the LIBERO and RoboCasa Cosmos Policy data, the LeWM OGBench-Cube and Reacher data) are governed
+by their own licenses.
 
 ## MIT License
 

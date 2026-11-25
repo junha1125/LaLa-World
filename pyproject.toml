@@ -37,9 +37,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# simulators for LaLa-World planning (Wall / PointMaze / Push-T / Meta-World); rope and granular need PyFleX (see README)
+# simulators for LaLa-World planning (Wall / PointMaze / Push-T / Meta-World / Cube / Reacher); rope and granular need PyFleX (see README)
 sim = [
     "mujoco==3.11.0",
+    "dm_control==1.0.44",
+    "ogbench==1.2.2",
     "gymnasium>=1.2",
     "gym",
     "pygame",
@@ -59,6 +61,8 @@ sim = [
 data = [
     "requests",
     "openai",
+    "zstandard",
+    "hdf5plugin",
 ]
 # pixel decoder (decoder/)
 decoder = ["lpips"]

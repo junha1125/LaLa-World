@@ -1,0 +1,246 @@
+spec_version: 1
+dataset: cube
+source_jsonl: jsonl/traj/cube.jsonl
+value_space: action_raw.net_action / action_std (cube_v1.yaml); the same value as the semantic text (mean not subtracted)
+side_rule: v >= 0 -> pos direction word, v < 0 -> neg (same as the semantic render)
+bin_rule: 'bin = #(abs_edges <= |v|) (bisect_right on the round-6 edges); counts are re-tallied with the same rule'
+edge_rule: 'per direction, np.quantile of |v| (6-bin: [1/3, 2/3], 4-bin: [0.5]), round-6'
+n_pairs: 1960000
+purpose: training lang text and planning renders share the same bin edges and phrases
+builder: data_preparation/build_sim_traj.py
+dims:
+- key: dx
+  kind: move
+  pos_dir: forward
+  neg_dir: backward
+  zero_count: 0
+  neg_count: 1006707
+  pos_count: 953293
+  bins6:
+    neg_abs_edges:
+    - 0.295686
+    - 0.618175
+    pos_abs_edges:
+    - 0.331683
+    - 0.802228
+    neg_counts:
+    - 335569
+    - 335569
+    - 335569
+    pos_counts:
+    - 317764
+    - 317765
+    - 317764
+    neg_phrases:
+    - slightly backward
+    - backward
+    - far backward
+    pos_phrases:
+    - slightly forward
+    - forward
+    - far forward
+  bins4:
+    neg_abs_edges:
+    - 0.43483
+    pos_abs_edges:
+    - 0.549201
+    neg_counts:
+    - 503355
+    - 503352
+    pos_counts:
+    - 476647
+    - 476646
+    neg_phrases:
+    - slightly backward
+    - far backward
+    pos_phrases:
+    - slightly forward
+    - far forward
+- key: dy
+  kind: move
+  pos_dir: right
+  neg_dir: left
+  zero_count: 0
+  neg_count: 953993
+  pos_count: 1006007
+  bins6:
+    neg_abs_edges:
+    - 0.127154
+    - 0.545743
+    pos_abs_edges:
+    - 0.120415
+    - 0.437443
+    neg_counts:
+    - 317997
+    - 317998
+    - 317998
+    pos_counts:
+    - 335336
+    - 335335
+    - 335336
+    neg_phrases:
+    - slightly left
+    - left
+    - far left
+    pos_phrases:
+    - slightly right
+    - right
+    - far right
+  bins4:
+    neg_abs_edges:
+    - 0.250895
+    pos_abs_edges:
+    - 0.21229
+    neg_counts:
+    - 476997
+    - 476996
+    pos_counts:
+    - 503002
+    - 503005
+    neg_phrases:
+    - slightly left
+    - far left
+    pos_phrases:
+    - slightly right
+    - far right
+- key: dz
+  kind: move
+  pos_dir: up
+  neg_dir: down
+  zero_count: 0
+  neg_count: 1127075
+  pos_count: 832925
+  bins6:
+    neg_abs_edges:
+    - 0.593971
+    - 0.92376
+    pos_abs_edges:
+    - 0.808511
+    - 1.469705
+    neg_counts:
+    - 375693
+    - 375690
+    - 375692
+    pos_counts:
+    - 277642
+    - 277642
+    - 277641
+    neg_phrases:
+    - slightly down
+    - down
+    - far down
+    pos_phrases:
+    - slightly up
+    - up
+    - far up
+  bins4:
+    neg_abs_edges:
+    - 0.76637
+    pos_abs_edges:
+    - 1.196221
+    neg_counts:
+    - 563537
+    - 563538
+    pos_counts:
+    - 416463
+    - 416462
+    neg_phrases:
+    - slightly down
+    - far down
+    pos_phrases:
+    - slightly up
+    - far up
+- key: dyaw
+  kind: turn
+  pos_dir: counterclockwise
+  neg_dir: clockwise
+  zero_count: 0
+  neg_count: 983152
+  pos_count: 976848
+  bins6:
+    neg_abs_edges:
+    - 0.109012
+    - 0.513601
+    pos_abs_edges:
+    - 0.108483
+    - 0.518436
+    neg_counts:
+    - 327718
+    - 327716
+    - 327718
+    pos_counts:
+    - 325615
+    - 325617
+    - 325616
+    neg_phrases:
+    - slightly clockwise
+    - clockwise
+    - sharply clockwise
+    pos_phrases:
+    - slightly counterclockwise
+    - counterclockwise
+    - sharply counterclockwise
+  bins4:
+    neg_abs_edges:
+    - 0.205718
+    pos_abs_edges:
+    - 0.20462
+    neg_counts:
+    - 491575
+    - 491577
+    pos_counts:
+    - 488425
+    - 488423
+    neg_phrases:
+    - slightly clockwise
+    - sharply clockwise
+    pos_phrases:
+    - slightly counterclockwise
+    - sharply counterclockwise
+- key: dgrip
+  kind: grip
+  pos_dir: tighten
+  neg_dir: loosen
+  zero_count: 0
+  neg_count: 851659
+  pos_count: 1108341
+  bins6:
+    neg_abs_edges:
+    - 0.142247
+    - 0.294332
+    pos_abs_edges:
+    - 1.458538
+    - 1.839093
+    neg_counts:
+    - 283888
+    - 283884
+    - 283887
+    pos_counts:
+    - 369447
+    - 369447
+    - 369447
+    neg_phrases:
+    - loosen the grip a little
+    - loosen the grip
+    - loosen the grip a lot
+    pos_phrases:
+    - tighten the grip a little
+    - tighten the grip
+    - tighten the grip a lot
+  bins4:
+    neg_abs_edges:
+    - 0.209295
+    pos_abs_edges:
+    - 1.711398
+    neg_counts:
+    - 425830
+    - 425829
+    pos_counts:
+    - 554170
+    - 554171
+    neg_phrases:
+    - loosen the grip a little
+    - loosen the grip a lot
+    pos_phrases:
+    - tighten the grip a little
+    - tighten the grip a lot

@@ -15,8 +15,8 @@ paths (rebuild them after moving the data).
 
 ```
 data/
-  sim_raw/            raw downloads: pusht_noise/ point_maze/ wall_single/ metaworld/data/ deformable/{rope,granular}/ droid_lerobot/
-  <dataset>/frames/   JPEG frames decoded from the raw tensors (wall, point_maze, rope, granular)
+  sim_raw/            raw downloads: pusht_noise/ point_maze/ wall_single/ metaworld/data/ deformable/{rope,granular}/ droid_lerobot/ lewm/
+  <dataset>/frames/   JPEG frames decoded from the raw tensors (wall, point_maze, rope, granular); frames-NNN.tar (cube, reacher)
   metaworld/videos/   one mp4 per episode, copied out of the parquet files
   jsonl/traj/         <dataset>.jsonl   one line per episode (world-model training)
   jsonl/pair/         omniedit.jsonl sharegpt.jsonl   one line per (image, instruction, image) pair
@@ -30,7 +30,7 @@ data/
 
 A frame in an episode record is a JPEG path (`wall/frames/ep0000/000000.jpg`), a frame of an mp4
 (`sim_raw/pusht_noise/train/obses/episode_000.mp4#17`: Push-T, Meta-World, DROID) or a JPEG inside a tar
-(`openvid_raw/frames/frames-036.tar#121847808+17559`: OpenVid); `app/lala_world/data/frames.py` reads all three
+(`openvid_raw/frames/frames-036.tar#121847808+17559`: OpenVid, Cube, Reacher); `app/lala_world/data/frames.py` reads all three
 (mp4 frames are decoded with PyAV). Only the four tensor-based simulators are extracted to files, which keeps the
 number of files on disk small.
 
@@ -44,6 +44,7 @@ abort if the rebuilt data disagree with them; `--stats-only` regenerates them fr
 |---|---|---|---|
 | Wall, PointMaze, Push-T, Meta-World | [facebook/jepa-wms](https://huggingface.co/datasets/facebook/jepa-wms) | 6 GB (zips) | 97 GB raw, 3 GB frames, 0.6 GB Meta-World mp4s |
 | Rope, Granular | [DINO-WM OSF release](https://osf.io/bmw48/?view_only=a56a296ce3b24cceaf408383a175ce28) | 16 GB (split zip) | 0.7 GB frames |
+| OGBench-Cube, Reacher | [quentinll/lewm-cube](https://huggingface.co/datasets/quentinll/lewm-cube), [quentinll/lewm-reacher](https://huggingface.co/datasets/quentinll/lewm-reacher) | 70 GB | 201 GB raw, 38 GB frames |
 | DROID | [lerobot/droid_1.0.1](https://huggingface.co/datasets/lerobot/droid_1.0.1) (meta, data, `exterior_1_left`) | 165 GB | frames stay in the videos |
 | OpenVid-1M sequences | [LaLa-World/openvid-frame-sequences-1M](https://huggingface.co/datasets/LaLa-World/openvid-frame-sequences-1M) | 54 GB | frames stay in the tars |
 | OmniEdit | [TIGER-Lab/OmniEdit-Filtered-1.2M](https://huggingface.co/datasets/TIGER-Lab/OmniEdit-Filtered-1.2M), every 4th shard | 745 GB | 32 GB frames |
@@ -56,6 +57,16 @@ Granular); frames are stored densely and every window start is a transition.
 ```bash
 python data_preparation/download_sim.py --root data                        # needs zip/unzip for the OSF split archive
 for env in wall point_maze pusht metaworld rope granular; do
+  python data_preparation/build_sim_traj.py --env $env --root data --workers 24
+done
+```
+
+**OGBench-Cube, Reacher** (`swm`): the [LeWM](https://github.com/lucas-maes/le-wm) release, 10,000 episodes of 200
+steps per environment; one transition = 5 steps. The frames are re-encoded into tars of JPEGs.
+
+```bash
+python data_preparation/download_sim.py --root data --env cube reacher
+for env in cube reacher; do
   python data_preparation/build_sim_traj.py --env $env --root data --workers 24
 done
 ```

@@ -17,4 +17,5 @@ python -c "import torch" 2>/dev/null || python -m pip install "torch>=2.8" torch
 # keep the installed numpy major version (the NGC image ships numpy 1.26)
 NUMPY_PIN=$(python -c "import numpy; print('numpy==' + numpy.__version__)")
 python -m pip install -c <(echo "$NUMPY_PIN") -e ".[sim,data,decoder,dev]"
+python -m pip install --no-deps "stable-worldmodel @ git+https://github.com/galilai-group/stable-worldmodel.git@21446f1ede6d5284e981bd7b47f432b994e6d812"
 python -c "import torch, transformers, fla, mujoco, metaworld; print('torch', torch.__version__, '| transformers', transformers.__version__, '| fla', fla.__version__)"
