@@ -45,15 +45,15 @@ abort if the rebuilt data disagree with them; `--stats-only` regenerates them fr
 | Wall, PointMaze, Push-T, Meta-World | [facebook/jepa-wms](https://huggingface.co/datasets/facebook/jepa-wms) | 6 GB (zips) | 97 GB raw, 3 GB frames, 0.6 GB Meta-World mp4s |
 | Rope, Granular | [DINO-WM OSF release](https://osf.io/bmw48/?view_only=a56a296ce3b24cceaf408383a175ce28) | 16 GB (split zip) | 0.7 GB frames |
 | OGBench-Cube, Reacher | [quentinll/lewm-cube](https://huggingface.co/datasets/quentinll/lewm-cube), [quentinll/lewm-reacher](https://huggingface.co/datasets/quentinll/lewm-reacher) | 70 GB | 201 GB raw, 38 GB frames |
-| DROID | [lerobot/droid_1.0.1](https://huggingface.co/datasets/lerobot/droid_1.0.1) (meta, data, `exterior_1_left`) | 165 GB | frames stay in the videos |
+| DROID | [lerobot/droid_1.0.1](https://huggingface.co/datasets/lerobot/droid_1.0.1) | 415 GB | frames stay in the videos |
 | OpenVid-1M sequences | [LaLa-World/openvid-frame-sequences-1M](https://huggingface.co/datasets/LaLa-World/openvid-frame-sequences-1M) | 54 GB | frames stay in the tars |
 | OmniEdit | [TIGER-Lab/OmniEdit-Filtered-1.2M](https://huggingface.co/datasets/TIGER-Lab/OmniEdit-Filtered-1.2M), every 4th shard | 745 GB | 32 GB frames |
 | ShareGPT-4o-Image | [FreedomIntelligence/ShareGPT-4o-Image](https://huggingface.co/datasets/FreedomIntelligence/ShareGPT-4o-Image), I2I split | 171 GB | 161 GB images |
 | RoboCasa demos, Franka trajectories (evaluation only) | [facebook/jepa-wms](https://huggingface.co/datasets/facebook/jepa-wms) | 5 GB | - |
 
-DROID and OpenVid-1M are downloaded only in part: about 40% of `lerobot/droid_1.0.1` by size (165 of 415 GB) and
-8.5% of the OpenVid-1M clips (87,002 of 1,019,957). Training on more of both is worth considering to inject more
-world knowledge.
+The configs train on `droid.jsonl` alone (about 40% of `lerobot/droid_1.0.1` by size), and the OpenVid-1M sequences
+cover 8.5% of its clips (87,002 of 1,019,957). Training on more of both is worth considering to inject more world
+knowledge.
 
 **Simulation** (`sim`): one transition = 5 simulator steps (Wall, PointMaze, Push-T, Meta-World) or one push (Rope,
 Granular); frames are stored densely and every window start is a transition.
@@ -75,9 +75,10 @@ for env in cube reacher; do
 done
 ```
 
-**DROID** (`droid`): every 4th frame of the 15 fps `exterior_1_left` video, one transition per retained frame,
-action = end-effector delta (xyz, euler, gripper). The records refer to frames of the downloaded AV1 videos
-(about 300 episodes per file); nothing is extracted.
+**DROID** (`droid`): every 4th frame of the 15 fps video, one transition per retained frame, action = end-effector
+delta (xyz, euler, gripper). `droid.jsonl` takes the `exterior_1_left` camera; `droid_exterior_2_left.jsonl` and
+`droid_wrist_left.jsonl` take the other two (same episodes and actions) and are used by adding them to a config. The
+records refer to frames of the downloaded AV1 videos (about 300 episodes per file); nothing is extracted.
 
 ```bash
 python data_preparation/droid/download_droid.py --root data

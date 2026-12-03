@@ -101,7 +101,7 @@ sizes and the output layout are in [`data_preparation/README.md`](data_preparati
 
 ```bash
 bash data_preparation/prepare_data.sh sim      --root data   # Wall, PointMaze, Push-T, Meta-World, Rope, Granular
-bash data_preparation/prepare_data.sh droid    --root data   # DROID (LeRobot release, one camera, 165 GB)
+bash data_preparation/prepare_data.sh droid    --root data   # DROID (LeRobot release, three cameras, 415 GB)
 bash data_preparation/prepare_data.sh openvid  --root data   # OpenVid-1M frame sequences + change captions
 bash data_preparation/prepare_data.sh edit     --root data   # OmniEdit (25% shards) + ShareGPT-4o-Image
 bash data_preparation/prepare_data.sh eval     --root data   # planning-only data: RoboCasa demos, Franka trajectories (5 GB)

@@ -1,4 +1,4 @@
-"""Download the LeRobot DROID release (lerobot/droid_1.0.1), one external camera only (~165 GB).
+"""Download the LeRobot DROID release (lerobot/droid_1.0.1) with its three cameras (~415 GB).
 
   python data_preparation/droid/download_droid.py --root data
 """
@@ -8,8 +8,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import add_root_arg, data_root  # noqa: E402
-
-VIEW = "observation.images.exterior_1_left"
 
 
 def main():
@@ -21,7 +19,7 @@ def main():
 
     dest = os.path.join(data_root(args.root), "sim_raw", "droid_lerobot")
     snapshot_download("lerobot/droid_1.0.1", repo_type="dataset", local_dir=dest, max_workers=args.max_workers,
-                      allow_patterns=["meta/**", "data/**", f"videos/{VIEW}/**"])
+                      allow_patterns=["meta/**", "data/**", "videos/**"])
     print(dest)
 
 
