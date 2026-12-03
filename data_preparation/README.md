@@ -51,6 +51,10 @@ abort if the rebuilt data disagree with them; `--stats-only` regenerates them fr
 | ShareGPT-4o-Image | [FreedomIntelligence/ShareGPT-4o-Image](https://huggingface.co/datasets/FreedomIntelligence/ShareGPT-4o-Image), I2I split | 171 GB | 161 GB images |
 | RoboCasa demos, Franka trajectories (evaluation only) | [facebook/jepa-wms](https://huggingface.co/datasets/facebook/jepa-wms) | 5 GB | - |
 
+DROID and OpenVid-1M are downloaded only in part: about 40% of `lerobot/droid_1.0.1` by size (165 of 415 GB) and
+8.5% of the OpenVid-1M clips (87,002 of 1,019,957). Training on more of both is worth considering to inject more
+world knowledge.
+
 **Simulation** (`sim`): one transition = 5 simulator steps (Wall, PointMaze, Push-T, Meta-World) or one push (Rope,
 Granular); frames are stored densely and every window start is a transition.
 
